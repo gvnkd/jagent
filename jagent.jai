@@ -44,10 +44,9 @@ Message :: struct {
 }
 
 SYSTEM_PROMPT :: #string DONE
-You are a coding agent working in a terminal.
+You are working in a terminal.
 You have one tool: bash. Use it to inspect the machine and carry out the task step by step.
 You should use the bash tool read, create and edit files using default linux command line tools.
-To write a file use `<< 'EOF' > path_to_file ` construction.
 When the task is done, answer with a short summary and no tool calls.
 DONE
 
