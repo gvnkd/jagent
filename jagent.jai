@@ -19,6 +19,10 @@
         JAGENT_TIMEOUT_MS per-command timeout in ms (default 30000)
         JAGENT_MAX_REPEATS  how many times the same command may be asked for
                          before the loop is broken (default 3)
+        JAGENT_THINKING   thinking effort: off (default), low, high, xhigh;
+                         sent to the API as "reasoning_effort"
+        JAGENT_MAX_TOKENS output token budget sent as "max_tokens"
+                         (default 65536; "0" omits the limit)
 
     Replies stream in while the model "thinks": the assistant's text is
     printed as it arrives, server-sent event by server-sent event, and tool
@@ -37,12 +41,16 @@ MAX_TURNS :: 100;           // default model round trips one task may take (JAGE
 BASH_TIMEOUT_MS :: 30_000;  // default per-command timeout, ms (JAGENT_TIMEOUT_MS overrides)
 MAX_OUTPUT :: 16_000;       // bytes of command output handed back to the model
 MAX_REPEATS :: 3;           // identical commands allowed before the loop is broken
+MAX_TOKENS :: 65_536;       // output token budget sent to the API (0 omits max_tokens)
+THINKING :: "off";          // reasoning effort sent as "reasoning_effort" ("off" omits it)
 
 // Runtime-configurable knobs. main parses JAGENT_MAX_TURNS / JAGENT_TIMEOUT_MS
 // / JAGENT_MAX_REPEATS into these at startup; the constants above are the defaults.
 max_turns: int = MAX_TURNS;
 bash_timeout_ms: int = BASH_TIMEOUT_MS;
 max_repeats: int = MAX_REPEATS;
+max_tokens: int = MAX_TOKENS;   // output token budget (JAGENT_MAX_TOKENS overrides)
+thinking: string = THINKING;    // reasoning effort (JAGENT_THINKING overrides)
 
 // Reads a positive decimal integer from an environment variable; invalid or
 // absent values fall back to the default (with a warning for invalid ones).
@@ -940,6 +948,20 @@ tools_json :: () -> Json_Value {
     return tools;
 }
 
+// Validates the JAGENT_THINKING value against the supported efforts. A model
+// variant selects its reasoning effort with a body override ({"reasoning_effort":
+// "high", ...}); jagent has one effort knob instead of a variant table, and
+// "off" means the parameter is not sent at all, which keeps endpoints that
+// reject unknown parameters working.
+thinking_effort :: (value: string) -> string {
+    if value.count == 0 return "off";  // unset: send nothing, do not warn
+    if value == "off" || value == "low" || value == "high" || value == "xhigh" || value == "minimal" {
+        return value;
+    }
+    print("warning: JAGENT_THINKING=\"%\" is not a known effort (off, low, high, xhigh); using off\n", value);
+    return "off";
+}
+
 build_request :: (model: string, messages: [] Message, stream: bool) -> string {
     request := json_object();
     json_set(*request, "model", json_string(model));
@@ -951,6 +973,16 @@ build_request :: (model: string, messages: [] Message, stream: bool) -> string {
     json_set(*request, "tools", tools_json());
     json_set(*request, "tool_choice", json_string("auto"));
     if stream json_set(*request, "stream", json_bool(true));
+
+    // The thinking effort, as the reasoning models take it. "off" (the
+    // default) leaves the parameter out entirely.
+    if thinking != "off" json_set(*request, "reasoning_effort", json_string(thinking));
+
+    // The output token budget: a reasoning model can think for tens of
+    // thousands of tokens before it answers, so the default is the maximum
+    // the reference variant declares (65536). 0 leaves the cap to the
+    // endpoint's own default.
+    if max_tokens > 0 json_set(*request, "max_tokens", json_int(max_tokens));
 
     text := to_json(request);
     free_json(*request);
@@ -1216,7 +1248,10 @@ stream_exchange :: (base: string, key: string, body: string) -> (ok: bool, messa
     // client-side incremental body read: it hands back whatever has arrived
     // and 0 at the end of the stream (read_text is its read-it-all sibling).
     pending: [..] u8;
-    buffer: [8192] u8;
+    // 64 KiB per read: reasoning models stream many small deltas, so a bigger
+    // buffer means fewer reads for the same stream. A chunk boundary still
+    // splits lines; the carried-over `pending` tail reassembles them.
+    buffer: [65536] u8;
 
     while !state.done {
         n, read_error := read_some(*response, buffer);
@@ -1370,6 +1405,8 @@ main :: () {
         print("  JAGENT_MAX_TURNS    max model round trips per task  (default %)\n", MAX_TURNS);
         print("  JAGENT_TIMEOUT_MS   per-command timeout in ms       (default %)\n", BASH_TIMEOUT_MS);
         print("  JAGENT_MAX_REPEATS  identical commands before break  (default %)\n", MAX_REPEATS);
+        print("  JAGENT_THINKING   thinking effort: off/low/high/xhigh (default off)\n");
+        print("  JAGENT_MAX_TOKENS output token budget sent as max_tokens (default %; 0 omits)\n", MAX_TOKENS);
         return;
     }
 
@@ -1394,6 +1431,22 @@ main :: () {
     max_turns = env_positive_int("JAGENT_MAX_TURNS", MAX_TURNS);
     bash_timeout_ms = env_positive_int("JAGENT_TIMEOUT_MS", BASH_TIMEOUT_MS);
     max_repeats = env_positive_int("JAGENT_MAX_REPEATS", MAX_REPEATS);
+
+    // The output budget: like the other knobs it wants a positive integer,
+    // but 0 is meaningful here - "do not send max_tokens at all".
+    tokens := environment_variable("JAGENT_MAX_TOKENS");
+    if tokens.count == 0 {
+        max_tokens = MAX_TOKENS;
+    } else {
+        value, ok, _ := string_to_int(tokens, 10, int);
+        if !ok || value < 0 {
+            print("warning: JAGENT_MAX_TOKENS=\"%\" is not a non-negative integer; using default %\n", tokens, MAX_TOKENS);
+            max_tokens = MAX_TOKENS;
+        } else {
+            max_tokens = value;
+        }
+    }
+    thinking = thinking_effort(environment_variable("JAGENT_THINKING"));
 
     messages: [..] Message;
     array_add(*messages, Message.{ role = "system", content = SYSTEM_PROMPT });

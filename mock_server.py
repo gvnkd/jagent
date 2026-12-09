@@ -14,6 +14,9 @@ parsing and tool loop end to end.
 
     JAGENT_MOCK_MODE="loop" makes it repeat one command on every turn instead of
     answering, which is what jagent's loop detection breaks out of.
+
+    JAGENT_MOCK_LOG_REQUEST=1 logs every request body, which is how the tests
+    check what the model was actually sent (reasoning_effort, max_tokens, ...).
 """
 import json
 import sys
@@ -49,6 +52,8 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         request = json.loads(self.rfile.read(length) or b"{}")
         self.last_request = request
+        if os.environ.get("JAGENT_MOCK_LOG_REQUEST") == "1":
+            print(json.dumps(request), file=sys.stderr, flush=True)
         messages = request.get("messages", [])
 
         # The turn this request is: the history grows by one message per turn,
@@ -137,9 +142,6 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # keep the test output clean
         pass
 
-    def log_request(self, code="-", size="-"):  # a debug hook, off by default
-        if os.environ.get("JAGENT_MOCK_LOG_REQUEST") == "1":
-            print(json.dumps(self.last_request or {}), file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
