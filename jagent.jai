@@ -71,7 +71,7 @@ When the task is done, answer with a short summary and no tool calls.
 
 .opencode/wiki/index.md :: useful information lives here
 if you have find some important information use .opencode/skills/llm-wiki/SKILL.md to update wiki-pages
-Make your notes to the llm-wiki right when you have found the information due to the session is ephemerial and if it fails then all the info will lost!
+Make your notes to the llm-wiki right when you have found the information due to the session is ephemerial and if it fails then all the info will be lost!
 DONE
 
 // --- the one tool ----------------------------------------------------------
