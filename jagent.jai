@@ -602,9 +602,13 @@ sh_parse_pipeline :: (parser: *sh_parser) -> *Bsh_Expr {
     first := sh_parse_simple(parser);
     if first == null return null;
 
-    // A bare "|" with nothing before it ("| grep x") still parses: the head is
-    // an empty placeholder so the pipeline node exists.
+    // No "|" follows: the command is just the simple command. (A PIPE node is
+    // only built when a "|" is actually there, so its children are always
+    // operand, "|", operand, ... — the colorer relies on that shape.)
+    if !(sh_peek(parser).kind == .OPERATOR && sh_tok_text(parser, sh_peek(parser)) == "|") return first;
+
     pipe := sh_node(parser, .PIPE);
+    array_add(*pipe.children, first);
 
     while sh_peek(parser).kind == .OPERATOR && sh_tok_text(parser, sh_peek(parser)) == "|" {
         op := sh_eat(parser);
@@ -617,7 +621,6 @@ sh_parse_pipeline :: (parser: *sh_parser) -> *Bsh_Expr {
         array_add(*pipe.children, next);
     }
 
-    if pipe.children.count == 0 return first;
     return pipe;
 }
 
