@@ -24,6 +24,7 @@ print_usage :: () -> bool {
     print("  JAGENT_MAX_REPEATS  identical commands before break  (default %)\n", MAX_REPEATS);
     print("  JAGENT_THINKING   thinking effort: off/low/high/xhigh (default off)\n");
     print("  JAGENT_MAX_TOKENS output token budget sent as max_tokens (default %; 0 omits)\n", MAX_TOKENS);
+    print("  JAGENT_CWD       directory bash commands run in     (default: this one)\n");
     return true;
 }
 

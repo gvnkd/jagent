@@ -15,23 +15,47 @@ parsing and tool loop end to end.
     JAGENT_MOCK_MODE="loop" makes it repeat one command on every turn instead of
     answering, which is what jagent's loop detection breaks out of.
 
+    JAGENT_MOCK_CWD makes every command it asks for name that directory, so the
+    optional "cwd" argument of the bash tool can be exercised (the tests run one
+    command from a temporary directory and check the result is that directory).
+
     JAGENT_MOCK_LOG_REQUEST=1 logs every request body, which is how the tests
-    check what the model was actually sent (reasoning_effort, max_tokens, ...).
+    check what the model was actually sent (reasoning_effort, max_tokens, the
+    tool schema, the cwd argument, ...).
 """
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # The command the fake model asks for on the first turn; overridable so the timeout
 # path can be exercised (JAGENT_MOCK_COMMAND="sleep 3").
-import os
-
 COMMAND = os.environ.get("JAGENT_MOCK_COMMAND", "echo hello from the jagent mock && pwd")
 
 # JAGENT_MOCK_MODE="loop" plays the part of a stuck agent: it asks for COMMAND on
 # every turn, never answers in prose, so a client that watches for repeated tool
 # calls has something to detect.
 MODE = os.environ.get("JAGENT_MOCK_MODE", "")
+
+# JAGENT_MOCK_CWD makes every command the mock asks for carry a "cwd" argument,
+# the optional second parameter of jagent's bash tool: the directory that one
+# command should run in. The command itself stays JAGENT_MOCK_COMMAND - by
+# default `echo hello from the jagent mock && pwd`, whose output already names
+# the directory it ran in. test.sh drives both halves of the round trip from
+# here: JAGENT_MOCK_COMMAND="pwd" to ask for the directory itself, and
+# JAGENT_MOCK_CWD to make a call carry an argument of its own.
+CWD = os.environ.get("JAGENT_MOCK_CWD", "")
+# One line at startup naming what this mock will ask for, so a log of a run says
+# which environment the mock was started with.
+print("mock: asking for %r in %r" % (COMMAND, CWD or "the default directory"), file=sys.stderr, flush=True)
+
+
+def arguments_for(command):
+    """The arguments of one tool call: the command, and the directory when one is set."""
+    arguments = {"command": command}
+    if CWD:
+        arguments["cwd"] = CWD
+    return arguments
 
 
 def call_id(message, turns):
@@ -80,7 +104,7 @@ class Handler(BaseHTTPRequestHandler):
                     {
                         "id": "call_%d" % turns,
                         "type": "function",
-                        "function": {"name": "bash", "arguments": json.dumps({"command": COMMAND})},
+                        "function": {"name": "bash", "arguments": json.dumps(arguments_for(COMMAND))},
                     }
                 ],
             }

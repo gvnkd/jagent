@@ -64,8 +64,11 @@ agent_turns :: (task: string, base: string, key: string, model: string, streamin
         for assistant.tool_calls {
             // Repetition check before running anything: `repeats` identical
             // calls have already run at this point, so this one is the
-            // (repeats + 1)th.
-            repeats := command_repeats(it.command);
+            // (repeats + 1)th. The key is the command *and* the directory it
+            // runs in, so the same command asked from two directories is two
+            // questions rather than a false repeat.
+            what := command_key(it);
+            repeats := command_repeats(what);
 
             if repeats >= max_repeats {
                 break_reason = tprint(
@@ -75,13 +78,12 @@ agent_turns :: (task: string, base: string, key: string, model: string, streamin
             }
 
             print("[bash #%] %\n", turn, highlight_bash(it.command, color));
-
-            output := run_bash(it.command);
+            output := run_bash(it);
             if repeats > 0 output = tprint(
                 "note: you have run this exact command % times; the result is the same as before.\n%",
                 repeats + 1, output);
 
-            command_remember(it.command);
+            command_remember(what);
 
             array_add(*messages, Message.{
                 role = "tool",

@@ -55,4 +55,20 @@ read_knobs :: () {
         }
     }
     thinking = thinking_effort(environment_variable("JAGENT_THINKING"));
+
+    read_cwd();
+}
+
+// The directory the bash tool runs its commands in: JAGENT_CWD when it is set,
+// otherwise the directory jagent was started in, so relative paths in a command
+// mean what they would mean in a shell opened here. get_working_directory hands
+// back an empty string when the system cannot give the directory (deleted out
+// from under the program), which leaves `cwd` empty and the children inheriting
+// jagent's own - a missing directory cannot break the run.
+read_cwd :: () {
+    cwd = environment_variable("JAGENT_CWD");
+    if cwd.count > 0 return;
+
+    directory := get_working_directory();
+    if directory.count > 0 cwd = directory;
 }

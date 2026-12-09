@@ -6,6 +6,12 @@
     chat-completions protocol, so any compatible endpoint works (OpenAI,
     OpenRouter, Ollama, vLLM, LM Studio, ...).
 
+    Every command runs in a working directory - the directory jagent was started
+    in, or JAGENT_CWD - and the tool description tells the model which, so
+    relative paths in a command mean what they mean in a shell opened here. A
+    single call may name another directory for itself (the optional "cwd"
+    argument), which is how a model looks around the machine without cd-ing.
+
     Usage:
         jagent "your task here"
 
@@ -30,6 +36,8 @@
                          sent to the API as "reasoning_effort"
         JAGENT_MAX_TOKENS output token budget sent as "max_tokens"
                          (default 65536; "0" omits the limit)
+        JAGENT_CWD        directory the bash tool runs its commands in
+                         (default: the directory jagent was started in)
 
     Replies stream in while the model "thinks": the assistant's text is
     printed as it arrives, server-sent event by server-sent event, and tool

@@ -179,6 +179,7 @@ stream_exchange :: (base: string, key: string, body: string) -> (ok: bool, messa
 
         if args_error.kind == .NONE {
             state.calls[i].command = json_text(json_member(*parsed, "command"));
+            state.calls[i].cwd = json_text(json_member(*parsed, "cwd"));
             free_json(*parsed);
         }
 
@@ -243,6 +244,7 @@ parse_assistant :: (text: string) -> (ok: bool, message: Message, error_message:
 
             if args_error.kind == .NONE {
                 call.command = json_text(json_member(*args, "command"));
+                call.cwd = json_text(json_member(*args, "cwd"));
                 free_json(*args);
             }
 

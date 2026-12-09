@@ -40,8 +40,11 @@ json_of_message :: (m: Message) -> Json_Value {
             json_set(*function, "name", json_string("bash"));
 
             // The arguments of a function call are themselves a JSON string.
+            // `cwd` goes back only when the model set it, so a history written
+            // by an older run replays unchanged.
             arguments := json_object();
             json_set(*arguments, "command", json_string(it.command));
+            if it.cwd.count > 0 json_set(*arguments, "cwd", json_string(it.cwd));
             json_set(*function, "arguments", json_string(to_json(arguments)));
             free_json(*arguments);
 
@@ -61,6 +64,22 @@ json_of_message :: (m: Message) -> Json_Value {
     return value;
 }
 
+// One string property of the tool's argument object, as the API wants it: a
+// type, and the description the model reads when it decides whether to fill it
+// in. Both properties of this tool are plain strings.
+json_string_property :: (description: string) -> Json_Value {
+    property := json_object();
+    json_set(*property, "type", json_string("string"));
+    json_set(*property, "description", json_string(description));
+    return property;
+}
+
+// The one tool, as the API's `tools` array: the function schema the model reads
+// before it decides what to call. It is worth more than it looks - the model
+// never sees this program, so this text plus SYSTEM_PROMPT is the whole of what
+// it knows about where its commands run, how big the answers are and what it
+// must not do. `cwd` is filled in at run time (src/config.jai) so the model is
+// told the directory its commands start in, not a placeholder.
 tools_json :: () -> Json_Value {
     tools := json_array();
 
@@ -69,21 +88,38 @@ tools_json :: () -> Json_Value {
 
     function := json_object();
     json_set(*function, "name", json_string("bash"));
-    json_set(*function, "description", json_string("Run a bash command and return its output and exit code."));
+    // The text below is the model's whole idea of what this tool does and where
+    // it does it: the model cannot see the program, so anything left unsaid here
+    // is left to be guessed. It is built with a String_Builder rather than
+    // `+`: Jai has no `+` for two string literals, and one long line per idea
+    // reads worse than the sentences do here. The three `%` come from the
+    // runtime knobs, because a description that lies about the directory, the
+    // output budget or the timeout is worse than a short one.
+    description: String_Builder;
+    append(*description, "Runs one command through /bin/sh -c and returns its exit code, stdout and stderr as one text report. ");
+    append(*description, tprint("The command starts in the working directory %; relative paths are resolved against it.", cwd));
+    append(*description, " Every call is a fresh shell: cd, exported variables and background jobs do not carry over to the next call, so send one command or one pipeline per call and give absolute paths when in doubt. ");
+    append(*description, tprint("stdin is closed, a command that reads it sees end of file; output is cut to the last % bytes; each command is killed after % ms.", MAX_OUTPUT, bash_timeout_ms));
+    append(*description, " Nothing is sandboxed - the command runs with your own user's rights. ");
+    append(*description, "Ask for the same command again only if the machine changed since last time: an identical call is reported back, and repeating it stops the run.");
+    json_set(*function, "description", json_string(builder_to_string(*description)));
 
     parameters := json_object();
     json_set(*parameters, "type", json_string("object"));
 
     properties := json_object();
-    command := json_object();
-    json_set(*command, "type", json_string("string"));
-    json_set(*command, "description", json_string("The command to run."));
-    json_set(*properties, "command", command);
-
+    json_set(*properties, "command", json_string_property(
+        "The shell command to run, e.g. \"git status --short\" or \"ls src | wc -l\". One command or one pipeline: it is the only thing the call runs."
+    ));
+    json_set(*properties, "cwd", json_string_property(
+        "Optional: the directory this one command runs in, instead of the working directory named in the description above. Absolute path; the command does not run at all if the directory does not exist."
+    ));
+    // Only `command` is required: `cwd` is the optional override, and a schema
+    // that lists it as required makes every call carry a directory.
     required := json_array();
     json_push(*required, json_string("command"));
-    json_set(*parameters, "required", required);
     json_set(*parameters, "properties", properties);
+    json_set(*parameters, "required", required);
 
     json_set(*function, "parameters", parameters);
     json_set(*bash, "function", function);

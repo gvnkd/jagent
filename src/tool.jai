@@ -5,6 +5,12 @@
 // as the tool result. Everything the model learns about the machine arrives
 // through this one procedure, which is why it formats a report rather than
 // returning a structure: the result is prose to the model, not data.
+//
+// The command starts in `cwd`, the working directory jagent was started in
+// (`src/config.jai`), handed to the stdlib as `run_command`'s `working_directory`
+// and made the child's current directory there (`Process/launch.jai` chdir-s
+// before exec). So a relative path in a command means to the model what it means
+// in a shell the user opened in this directory.
 
 // Appends `text` under `label`, cut to what is left of `budget`.
 append_cut :: (builder: *String_Builder, budget: *s64, label: string, text: string) {
@@ -22,9 +28,23 @@ append_cut :: (builder: *String_Builder, budget: *s64, label: string, text: stri
     else append(builder, "\n");
 }
 
-run_bash :: (command: string) -> string {
+// The directory a call runs in: the one it asked for, or the default (src/config.jai).
+//
+// A path that does not exist is not checked here. The child chdir-s before
+// /bin/sh is exec'd, so a bad directory never reaches the shell: the stdlib
+// reports FAILED_TO_LAUNCH with empty output (run.jai), the child's errno
+// (ENOENT/ENOTDIR) is set on the process, and the report below is the one
+// wording the model gets either way. Checking it here would only mean a second,
+// different wording for the same mistake.
+run_in :: (call: Tool_Call) -> string {
+    if call.cwd.count > 0 return call.cwd;
+    return cwd;
+}
+
+run_bash :: (call: Tool_Call) -> string {
     result, out, err, timed_out := run_command(
-        "/bin/sh", "-c", command,
+        "/bin/sh", "-c", call.command,
+        working_directory = run_in(call),
         capture_and_return_output = true,
         timeout_ms = bash_timeout_ms
     );

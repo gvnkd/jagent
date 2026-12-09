@@ -14,6 +14,7 @@
 SYSTEM_PROMPT :: #string DONE
 You are working in a terminal.
 You have one tool: bash. Use it to inspect the machine and carry out the task step by step.
+The bash tool runs one command through /bin/sh -c and returns its exit code, stdout and stderr as one report. Commands start in the working directory named in the tool description and every call is a fresh shell: cd, exported variables and background jobs do not carry over, so send one command or one pipeline per call and use absolute paths when in doubt. A call may name a directory of its own with the optional "cwd" argument. Output is cut short, stdin is closed, each command has a timeout, and nothing is sandboxed - the commands run with your own user's rights.
 You should use the bash tool read, create and edit files using default linux command line tools.
 When the task is done, answer with a short summary and no tool calls.
 Never run the same command twice and expect a different result: if a command returned the same output as before, change your approach instead of repeating it. Repeating a command is detected, and the run is stopped after a few identical calls.

@@ -22,6 +22,14 @@ max_repeats: int = MAX_REPEATS;
 max_tokens: int = MAX_TOKENS;   // output token budget (JAGENT_MAX_TOKENS overrides)
 thinking: string = THINKING;    // reasoning effort (JAGENT_THINKING overrides)
 
+// The working directory every bash command starts in: wherever jagent itself was
+// started, read at startup by read_cwd (src/settings.jai) and handed to
+// run_command as the child's current directory (src/tool.jai). Empty means the
+// child is never chdir-ed and simply inherits jagent's own directory - what the
+// stdlib does with an empty `working_directory` - so an unknown directory leaves
+// the harness working exactly as it did before, never guessing.
+cwd: string;
+
 // Reads a positive decimal integer from an environment variable; invalid or
 // absent values fall back to the default (with a warning for invalid ones).
 env_positive_int :: (name: string, default: int) -> int {
