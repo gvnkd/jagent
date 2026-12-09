@@ -1,0 +1,9 @@
+# Nix build output and the compiled harness (rebuild: jaic jagent.jai -exe jagent).
+/result
+/jagent
+
+# Editor swap files.
+.*.swp
+.*.swo
+
+.direnv/
