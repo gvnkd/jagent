@@ -9,6 +9,13 @@
     Usage:
         jagent "your task here"
 
+    The task is the whole command line: every argument after the program name
+    is joined with a space and sent as the one user prompt, so both
+        jagent "fix the failing tests"
+    and
+        jagent fix the failing tests
+    ask the same thing.
+
     Environment:
         JAGENT_API_BASE   API base URL   (default https://api.openai.com/v1)
         JAGENT_API_KEY    API key        (optional, sent as a Bearer token)
@@ -1395,7 +1402,7 @@ main :: () {
     args := get_command_line_arguments();
 
     if args.count < 2 {
-        print("usage: jagent \"task\"\n");
+        print("usage: jagent \"task words ...\"   (every argument is the task)\n");
         print("\n");
         print("environment:\n");
         print("  JAGENT_API_BASE  api base url  (default https://api.openai.com/v1)\n");
@@ -1410,7 +1417,19 @@ main :: () {
         return;
     }
 
-    task := args[1];
+    // The whole command line is the task, not just the first argument: a task
+    // is prose, and prose split over words is what people actually type.
+    // `jagent fix the failing tests` reads as one prompt; only arguments[0]
+    // (the program name) is left out. Quoting one argument stays equivalent -
+    // the shell strips the quotes before the program ever sees them - and a
+    // task that needs newlines or odd whitespace still passes them through,
+    // as one argument or with `$'...'`.
+    builder: String_Builder;
+    for i: 1 .. args.count - 1 {
+        if i > 1 append(*builder, " ");
+        append(*builder, args[i]);
+    }
+    task := builder_to_string(*builder);
 
     base := environment_variable("JAGENT_API_BASE");
     if base.count == 0 base = "https://api.openai.com/v1";

@@ -58,7 +58,8 @@ class Handler(BaseHTTPRequestHandler):
 
         # The turn this request is: the history grows by one message per turn,
         # so its length is a good enough counter, and it is what makes every
-        # tool call carry its own id.
+        # tool call carry its own id. The count is roles, not messages - jagent
+        # opens with a system prompt, which is not a turn.
         turns = sum(1 for m in messages if m.get("role") in ("tool", "user"))
 
         # A tool result in the history means the command already ran: answer in
