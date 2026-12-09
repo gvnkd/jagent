@@ -13,8 +13,14 @@
         JAGENT_API_BASE   API base URL   (default https://api.openai.com/v1)
         JAGENT_API_KEY    API key        (optional, sent as a Bearer token)
         JAGENT_MODEL      model name     (default gpt-4o-mini)
+        JAGENT_STREAM     "0" disables streaming (enabled by default)
+        JAGENT_DEBUG      "1" logs the raw event stream to stderr
 
-    This is a teaching harness, not a production one: no streaming, no retry
+    Replies stream in while the model "thinks": the assistant's text is
+    printed as it arrives, server-sent event by server-sent event, and tool
+    calls are reassembled from their fragments.
+
+    This is a teaching harness, not a production one: no retry
     logic, no sandboxing beyond the timeout, and the conversation lives in one
     process that frees almost nothing (the OS collects at exit).
 */
@@ -173,7 +179,7 @@ tools_json :: () -> Json_Value {
     return tools;
 }
 
-build_request :: (model: string, messages: [] Message) -> string {
+build_request :: (model: string, messages: [] Message, stream: bool) -> string {
     request := json_object();
     json_set(*request, "model", json_string(model));
 
@@ -183,6 +189,7 @@ build_request :: (model: string, messages: [] Message) -> string {
 
     json_set(*request, "tools", tools_json());
     json_set(*request, "tool_choice", json_string("auto"));
+    if stream json_set(*request, "stream", json_bool(true));
 
     text := to_json(request);
     free_json(*request);
@@ -226,6 +233,292 @@ chat_completion :: (base: string, key: string, body: string) -> (text: string, e
     }
 
     return text, "";
+}
+
+// --- streaming ---------------------------------------------------------------
+
+// The accumulating state of one streamed assistant turn. Tool calls grow one
+// fragment at a time: the first fragment of a call carries its id (that is
+// how we know a new call started), later fragments carry only pieces of its
+// arguments JSON.
+Stream_Piece :: enum { NONE; THINKING; ANSWER; } // what the last printed delta was
+
+// Thinking is shown dimmed; answers in the terminal's default color.
+ANSI_RESET    :: "\x1b[0m";
+ANSI_THINKING :: "\x1b[90m";
+
+Stream_State :: struct {
+    content: String_Builder;   // the model's text, printed as it arrives
+    calls: [..] Tool_Call;      // ids, in the order the deltas opened them
+    names: [..] string;         // per-call function name, checked at the end
+    args: [..] String_Builder;  // per-call arguments JSON, fragment by fragment
+    saw_event: bool;            // whether any SSE data line arrived
+    done: bool;                 // set by "data: [DONE]"
+    error_message: string;       // an error the API reported mid-stream
+    last_print: Stream_Piece;    // for separating thinking from answers
+    color: bool;                // ANSI styles only when stdout is a terminal
+}
+
+// One line of an SSE event stream. Comment lines (": ...") and blank lines
+// are ignored; "data:" lines carry JSON payloads.
+handle_sse_line :: (state: *Stream_State, line: string) {
+    line := trim(line);
+    if line.count < 5 || slice(line, 0, 5) != "data:" return;
+
+    payload := trim(slice(line, 5, line.count));
+    if payload == "[DONE]" {
+        state.done = true;
+        return;
+    }
+    state.saw_event = true;
+
+    doc, error := from_json(Json_Value, payload);
+    if error.kind != .NONE {  // tolerate a chunk we cannot parse; the stream goes on
+        free_json(*error);
+        return;
+    }
+    defer free_json(*doc);
+
+    // The API reports trouble as a regular SSE event carrying an "error".
+    api_error := json_member(*doc, "error");
+    if api_error != null {
+        state.error_message = json_text(json_member(api_error, "message"));
+        if state.error_message.count == 0 state.error_message = copy_string("the API reported an error mid-stream");
+        return;
+    }
+
+    choices := json_member(*doc, "choices");
+    if choices == null || json_count(choices) == 0 return;
+
+    delta := json_member(json_at(choices, 0), "delta");
+    if delta == null return;
+
+    piece := json_text(json_member(delta, "content"));
+    if piece.count > 0 {
+        append(*state.content, piece);
+
+        // Switching from thinking to answer: restore the color, new line.
+        if state.last_print == .THINKING {
+            if state.color print(ANSI_RESET);
+            print("\n");
+        }
+        print("%", piece);
+        state.last_print = .ANSWER;
+    }
+
+    // Reasoning models (Kimi, DeepSeek, ...) stream their thinking separately:
+    // show it dimmed, on its own line. Display only; it is not part of the
+    // answer stored in the conversation.
+    thinking := json_text(json_member(delta, "reasoning_content"));
+    if thinking.count > 0 {
+        if state.last_print == .ANSWER print("\n");
+        if state.color && state.last_print != .THINKING print(ANSI_THINKING);
+        print("%", thinking);
+        state.last_print = .THINKING;
+    }
+
+    deltas := json_member(delta, "tool_calls");
+    if deltas == null || deltas.kind != .ARRAY return;
+
+    i := 0;
+    while i < json_count(deltas) {
+        d := json_at(deltas, i);
+        if d != null {
+            id := json_text(json_member(d, "id"));
+            if id.count > 0 {
+                call: Tool_Call;
+                call.id = id;
+                array_add(*state.calls, call);
+                array_add(*state.names, "");
+                fragments: String_Builder;
+                array_add(*state.args, fragments);
+            }
+
+            if state.calls.count > 0 {
+                last := state.calls.count - 1;
+
+                function := json_member(d, "function");
+                name := json_text(json_member(function, "name"));
+                if name.count > 0 state.names[last] = name;
+
+                arguments := json_text(json_member(function, "arguments"));
+                if arguments.count > 0 append(*state.args[last], arguments);
+            }
+        }
+        i += 1;
+    }
+}
+
+find_byte :: (bytes: [] u8, needle: u8) -> s64 {
+    for bytes if it == needle return it_index;
+    return -1;
+}
+
+// ANSI styles are a terminal convenience; piped output stays plain.
+#if OS == .WINDOWS {
+    stdout_is_tty :: () -> bool { return false; }
+} else {
+    libc :: #system_library "c"; @native(external)
+    c_isatty :: (fd: s32) -> s32 #foreign libc "isatty";
+    stdout_is_tty :: () -> bool { return c_isatty(1) != 0; }
+}
+
+// Drops the first n bytes of a growable buffer.
+consume :: (bytes: *[..] u8, n: s64) {
+    remaining := bytes.count - n;
+    i := 0;
+    while i < remaining {
+        bytes.data[i] = bytes.data[n + i];
+        i += 1;
+    }
+    bytes.count = remaining;
+}
+
+to_text :: (bytes: [] u8) -> string {
+    return .{ bytes.count, bytes.data };
+}
+
+// The streamed cousin of chat_completion + parse_assistant: it asks for
+// "stream": true and turns the server-sent event stream into one assistant
+// message, printing the text deltas as they arrive.
+chat_completion_stream :: (base: string, key: string, body: string) -> (ok: bool, message: Message, error_message: string) {
+    // The exchange must run on an Io scheduler. Called from plain code, send()
+    // reads the whole body into memory before returning (a connection cannot
+    // outlive the scheduler it was born on), which would turn the live event
+    // stream into one replay from storage at the end. On a scheduler the body
+    // stays on the connection and read_some hands back each chunk as it
+    // arrives, so the thinking prints while the model is still generating.
+    call: Stream_Call;
+    call.base = base;
+    call.key = key;
+    call.body = body;
+
+    Io.io_run(run_stream_call, *call);
+
+    return call.ok, call.message, call.error_message;
+}
+
+Stream_Call :: struct {
+    base: string;
+    key: string;
+    body: string;
+    ok: bool;
+    message: Message;
+    error_message: string;
+}
+
+run_stream_call :: (call: *Stream_Call) {
+    call.ok, call.message, call.error_message = stream_exchange(call.base, call.key, call.body);
+}
+
+stream_exchange :: (base: string, key: string, body: string) -> (ok: bool, message: Message, error_message: string) {
+    client: Client;
+    client.base_url = base;
+    client.timeout = 120_000;
+
+    headers: [..] Header_Field;
+    array_add(*headers, Header_Field.{ name = "Content-Type", value = "application/json" });
+    array_add(*headers, Header_Field.{ name = "Accept", value = "text/event-stream" });
+    if key.count > 0 array_add(*headers, Header_Field.{ name = "Authorization", value = tprint("Bearer %", key) });
+
+    response, error := send(*client, .{
+        method = .POST,
+        url = "/chat/completions",
+        headers = headers,
+        body = bytes_of(body),
+    });
+    defer close(*response);
+
+    if error.kind != .NONE return false, .{}, sprint("the request failed: %", error_text(error));
+
+    if response.status != 200 {
+        text, _ := read_text(*response); // the API's complaint, when it has one
+        result := sprint("the API answered %: %", response.status, text);
+        free(text);
+        return false, .{}, result;
+    }
+
+    state: Stream_State;
+    state.color = stdout_is_tty();
+    debug := environment_variable("JAGENT_DEBUG") == "1";
+
+    // SSE is line-based, but a chunk boundary can split a line, so the
+    // unfinished tail is carried over to the next read. read_some is the
+    // client-side incremental body read: it hands back whatever has arrived
+    // and 0 at the end of the stream (read_text is its read-it-all sibling).
+    pending: [..] u8;
+    buffer: [8192] u8;
+
+    while !state.done {
+        n, read_error := read_some(*response, buffer);
+        if read_error.kind != .NONE return false, .{}, sprint("could not read the response: %", error_text(read_error));
+        if n <= 0 break;
+
+        if debug {
+            write_string(tprint("[dbg] read % bytes\n", n), true);
+        }
+
+        i := 0;
+        while i < n {
+            array_add(*pending, buffer[i]);
+            i += 1;
+        }
+
+        newline := find_byte(pending, #char "\n");
+        while newline >= 0 {
+            line := slice(to_text(pending), 0, newline);
+            if debug write_string(tprint("[dbg] line: %\n", line), true);
+            handle_sse_line(*state, line);
+            consume(*pending, newline + 1);
+            newline = find_byte(pending, #char "\n");
+        }
+    }
+
+    if debug write_string(tprint("[dbg] loop exited: done=% pending=%\n", state.done, pending.count), true);
+
+    // Close the streamed block: restore the color after trailing thinking and
+    // end the line, so "[bash] ..." and the next prompt start cleanly.
+    if state.last_print == .THINKING {
+        if state.color print(ANSI_RESET);
+    }
+    if state.last_print != .NONE print("\n");
+
+    if state.error_message.count > 0 return false, .{}, state.error_message;
+
+    if !state.saw_event {
+        return false, .{}, copy_string("the endpoint did not send an event stream; set JAGENT_STREAM=0 to turn streaming off");
+    }
+
+    message: Message;
+    message.role = "assistant";
+    message.content = builder_to_string(*state.content);
+
+    // Reassemble each call's arguments and validate it, exactly the checks
+    // parse_assistant applies to a whole reply.
+    i := 0;
+    while i < state.calls.count {
+        if state.names[i] != "bash" {
+            return false, .{}, sprint("the model asked for the tool '%', but the only tool is bash", state.names[i]);
+        }
+
+        arguments := builder_to_string(*state.args[i]);
+        parsed, args_error := from_json(Json_Value, arguments);
+        free(arguments);
+
+        if args_error.kind == .NONE {
+            state.calls[i].command = json_text(json_member(*parsed, "command"));
+            free_json(*parsed);
+        }
+
+        if state.calls[i].command.count == 0 {
+            return false, .{}, copy_string("the bash call carried no command");
+        }
+
+        array_add(*message.tool_calls, state.calls[i]);
+        i += 1;
+    }
+
+    return true, message, "";
 }
 
 // The assistant's turn out of a chat-completions reply: its text and, when it
@@ -304,6 +597,7 @@ main :: () {
         print("  JAGENT_API_BASE  api base url  (default https://api.openai.com/v1)\n");
         print("  JAGENT_API_KEY   api key       (optional)\n");
         print("  JAGENT_MODEL     model name    (default gpt-4o-mini)\n");
+        print("  JAGENT_STREAM    \"0\" turns streaming off (default: on)\n");
         return;
     }
 
@@ -317,13 +611,32 @@ main :: () {
     model := environment_variable("JAGENT_MODEL");
     if model.count == 0 model = "gpt-4o-mini";
 
+    // Streaming is on unless JAGENT_STREAM says otherwise; endpoints that do
+    // not speak SSE keep working through the one-JSON-document path below.
+    streaming := environment_variable("JAGENT_STREAM") != "0";
+
     messages: [..] Message;
     array_add(*messages, Message.{ role = "system", content = SYSTEM_PROMPT });
     array_add(*messages, Message.{ role = "user", content = task });
 
     for turn: 0..MAX_TURNS - 1 {
-        body := build_request(model, messages);
-        text, error_message := chat_completion(base, key, body);
+        body := build_request(model, messages, streaming);
+
+        assistant: Message;
+        error_message: string;
+        ok: bool;
+
+        if streaming {
+            ok, assistant, error_message = chat_completion_stream(base, key, body);
+        } else {
+            text, request_error := chat_completion(base, key, body);
+            if request_error.count > 0 {
+                error_message = request_error;
+            } else {
+                ok, assistant, error_message = parse_assistant(text);
+                free(text);
+            }
+        }
         free(body);
 
         if error_message.count > 0 {
@@ -332,17 +645,10 @@ main :: () {
             return;
         }
 
-        ok, assistant, parse_error := parse_assistant(text);
-        free(text);
-
-        if !ok {
-            print("%\n", parse_error);
-            free(parse_error);
-            return;
-        }
-
         if assistant.tool_calls.count == 0 {
-            print("%\n", assistant.content);
+            // In streaming mode the answer is already on screen, ended by a
+            // newline inside chat_completion_stream.
+            if !streaming print("%\n", assistant.content);
             return;
         }
 
@@ -366,6 +672,8 @@ main :: () {
 
 #import "Basic";
 #import "Process";
+#import "String";
 #import "Extensions/Json";
 #import "Extensions/Http";
+Io :: #import "Extensions/Io";
 #import "Extensions/Environment";

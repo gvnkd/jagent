@@ -2,12 +2,15 @@
 """A minimal OpenAI-compatible chat-completions endpoint for trying jagent without an API key.
 
 It plays the part of a model that uses the one tool jagent offers. On the first turn it asks to run
-a bash command; once it sees the command's result it answers in prose. Enough to exercise jagent's
-request building, JSON parsing and tool loop end to end.
+a bash command; once it sees the command's result it answers in prose. It answers plain requests
+and "stream": true ones (the tool call's arguments JSON is split across SSE chunks, so a streaming
+client has to reassemble fragments). Enough to exercise jagent's request building, JSON and SSE
+parsing and tool loop end to end.
 
     python3 mock_server.py [port]        # default 8399
 
     JAGENT_API_BASE=http://127.0.0.1:8399/v1 ./jagent "do the thing"
+    JAGENT_STREAM=0 JAGENT_API_BASE=http://127.0.0.1:8399/v1 ./jagent "do the thing"  # no streaming
 """
 import json
 import sys
@@ -48,6 +51,12 @@ class Handler(BaseHTTPRequestHandler):
                 ],
             }
 
+        if request.get("stream"):
+            self.send_stream(message)
+        else:
+            self.send_json(message)
+
+    def send_json(self, message):
         body = json.dumps(
             {"choices": [{"message": message, "finish_reason": "stop"}]}
         ).encode()
@@ -56,6 +65,46 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def send_stream(self, message):
+        # The same answer as send_json, cut into SSE deltas: the tool call's
+        # arguments arrive in two fragments a real client must reassemble.
+        if message.get("tool_calls"):
+            arguments = message["tool_calls"][0]["function"]["arguments"]
+            cut = len(arguments) // 2
+            deltas = [
+                (
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "bash", "arguments": ""},
+                            }
+                        ],
+                    },
+                    None,
+                ),
+                ({"tool_calls": [{"index": 0, "function": {"arguments": arguments[:cut]}}]}, None),
+                ({"tool_calls": [{"index": 0, "function": {"arguments": arguments[cut:]}}]}, "tool_calls"),
+            ]
+        else:
+            content = message["content"]
+            cut = max(1, len(content) // 3)  # a few content deltas, not just one
+            parts = [content[i : i + cut] for i in range(0, len(content), cut)]
+            deltas = [({"content": part}, None) for part in parts]
+            deltas[-1] = (deltas[-1][0], "stop")
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        for delta, finish_reason in deltas:
+            payload = {"choices": [{"delta": delta, "finish_reason": finish_reason}]}
+            self.wfile.write(("data: %s\n\n" % json.dumps(payload)).encode())
+        self.wfile.write(b"data: [DONE]\n\n")
 
     def log_message(self, *args):  # keep the test output clean
         pass
