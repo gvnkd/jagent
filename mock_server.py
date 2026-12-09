@@ -11,6 +11,9 @@ parsing and tool loop end to end.
 
     JAGENT_API_BASE=http://127.0.0.1:8399/v1 ./jagent "do the thing"
     JAGENT_STREAM=0 JAGENT_API_BASE=http://127.0.0.1:8399/v1 ./jagent "do the thing"  # no streaming
+
+    JAGENT_MOCK_MODE="loop" makes it repeat one command on every turn instead of
+    answering, which is what jagent's loop detection breaks out of.
 """
 import json
 import sys
@@ -22,6 +25,20 @@ import os
 
 COMMAND = os.environ.get("JAGENT_MOCK_COMMAND", "echo hello from the jagent mock && pwd")
 
+# JAGENT_MOCK_MODE="loop" plays the part of a stuck agent: it asks for COMMAND on
+# every turn, never answers in prose, so a client that watches for repeated tool
+# calls has something to detect.
+MODE = os.environ.get("JAGENT_MOCK_MODE", "")
+
+
+def call_id(message, turns):
+    """The id the tool call carries, so the stream and json paths agree.
+
+    Each turn gets its own id, because a real endpoint does; a client that keys
+    tool results by id needs to see that the ids differ.
+    """
+    return (message.get("tool_calls") or [{"id": "call_%d" % turns}])[0]["id"]
+
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
@@ -31,10 +48,18 @@ class Handler(BaseHTTPRequestHandler):
 
         length = int(self.headers.get("Content-Length", 0))
         request = json.loads(self.rfile.read(length) or b"{}")
+        self.last_request = request
         messages = request.get("messages", [])
 
-        # A tool result in the history means the command already ran: answer in prose.
-        saw_tool_result = any(m.get("role") == "tool" for m in messages)
+        # The turn this request is: the history grows by one message per turn,
+        # so its length is a good enough counter, and it is what makes every
+        # tool call carry its own id.
+        turns = sum(1 for m in messages if m.get("role") in ("tool", "user"))
+
+        # A tool result in the history means the command already ran: answer in
+        # prose. The "loop" mode never answers, it asks for the same command on
+        # every turn, which is what a client with loop detection has to break.
+        saw_tool_result = MODE != "loop" and any(m.get("role") == "tool" for m in messages)
 
         if saw_tool_result:
             message = {
@@ -47,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
                 "content": None,
                 "tool_calls": [
                     {
-                        "id": "call_1",
+                        "id": "call_%d" % turns,
                         "type": "function",
                         "function": {"name": "bash", "arguments": json.dumps({"command": COMMAND})},
                     }
@@ -55,7 +80,7 @@ class Handler(BaseHTTPRequestHandler):
             }
 
         if request.get("stream"):
-            self.send_stream(message)
+            self.send_stream(message, turns)
         else:
             self.send_json(message)
 
@@ -69,7 +94,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_stream(self, message):
+    def send_stream(self, message, turns):
         # The same answer as send_json, cut into SSE deltas: the tool call's
         # arguments arrive in two fragments a real client must reassemble.
         if message.get("tool_calls"):
@@ -82,7 +107,7 @@ class Handler(BaseHTTPRequestHandler):
                         "tool_calls": [
                             {
                                 "index": 0,
-                                "id": "call_1",
+                                "id": call_id(message, turns),
                                 "type": "function",
                                 "function": {"name": "bash", "arguments": ""},
                             }
@@ -111,6 +136,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):  # keep the test output clean
         pass
+
+    def log_request(self, code="-", size="-"):  # a debug hook, off by default
+        if os.environ.get("JAGENT_MOCK_LOG_REQUEST") == "1":
+            print(json.dumps(self.last_request or {}), file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":

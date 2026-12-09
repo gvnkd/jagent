@@ -17,10 +17,16 @@
         JAGENT_DEBUG      "1" logs the raw event stream to stderr
         JAGENT_MAX_TURNS  max model round trips (default 100)
         JAGENT_TIMEOUT_MS per-command timeout in ms (default 30000)
+        JAGENT_MAX_REPEATS  how many times the same command may be asked for
+                         before the loop is broken (default 3)
 
     Replies stream in while the model "thinks": the assistant's text is
     printed as it arrives, server-sent event by server-sent event, and tool
     calls are reassembled from their fragments.
+
+    Repetition is watched for: an agent that asks for the same command over
+    and over gets told so, and once the third identical command has run the
+    loop is broken instead of burning turns.
 
     This is a teaching harness, not a production one: no retry
     logic, no sandboxing beyond the timeout, and the conversation lives in one
@@ -30,11 +36,13 @@
 MAX_TURNS :: 100;           // default model round trips one task may take (JAGENT_MAX_TURNS overrides)
 BASH_TIMEOUT_MS :: 30_000;  // default per-command timeout, ms (JAGENT_TIMEOUT_MS overrides)
 MAX_OUTPUT :: 16_000;       // bytes of command output handed back to the model
+MAX_REPEATS :: 3;           // identical commands allowed before the loop is broken
 
 // Runtime-configurable knobs. main parses JAGENT_MAX_TURNS / JAGENT_TIMEOUT_MS
-// into these at startup; the constants above are the defaults.
+// / JAGENT_MAX_REPEATS into these at startup; the constants above are the defaults.
 max_turns: int = MAX_TURNS;
 bash_timeout_ms: int = BASH_TIMEOUT_MS;
+max_repeats: int = MAX_REPEATS;
 
 // Reads a positive decimal integer from an environment variable; invalid or
 // absent values fall back to the default (with a warning for invalid ones).
@@ -68,6 +76,7 @@ You are working in a terminal.
 You have one tool: bash. Use it to inspect the machine and carry out the task step by step.
 You should use the bash tool read, create and edit files using default linux command line tools.
 When the task is done, answer with a short summary and no tool calls.
+Never run the same command twice and expect a different result: if a command returned the same output as before, change your approach instead of repeating it. Repeating a command is detected, and the run is stopped after a few identical calls.
 
 .opencode/wiki/index.md :: useful information lives here
 if you have find some important information use .opencode/skills/llm-wiki/SKILL.md to update wiki-pages
@@ -90,6 +99,32 @@ append_cut :: (builder: *String_Builder, budget: *s64, label: string, text: stri
 
     if text.count > shown.count append(builder, "\n... (output truncated)\n");
     else append(builder, "\n");
+}
+
+// --- loop detection --------------------------------------------------------
+//
+// A model can get stuck: it asks for the same command again, reads the same
+// result, and asks once more. Nothing else in the harness stops that, and with
+// MAX_TURNS at 100 it would spend the whole budget that way. Every bash command
+// is therefore compared against the ones that already ran in this task; the
+// nth identical call is reported back to the model, and once the max_repeats
+// (default 3) identical calls have all run the loop is broken.
+//
+// The bookkeeping is an array of the commands seen, in order, rather than a
+// hash table: a task runs a few dozen commands at most, and comparing the
+// strings keeps the whole detection readable in one procedure.
+command_history: [..] string;
+
+// How many times `command` has already been asked for, this task.
+command_repeats :: (command: string) -> int {
+    count := 0;
+    for previous: command_history if previous == command count += 1;
+    return count;
+}
+
+// Remembers that `command` ran, for command_repeats to count.
+command_remember :: (command: string) {
+    array_add(*command_history, copy_string(command));
 }
 
 run_bash :: (command: string) -> string {
@@ -1334,6 +1369,7 @@ main :: () {
         print("  JAGENT_STREAM    \"0\" turns streaming off (default: on)\n");
         print("  JAGENT_MAX_TURNS    max model round trips per task  (default %)\n", MAX_TURNS);
         print("  JAGENT_TIMEOUT_MS   per-command timeout in ms       (default %)\n", BASH_TIMEOUT_MS);
+        print("  JAGENT_MAX_REPEATS  identical commands before break  (default %)\n", MAX_REPEATS);
         return;
     }
 
@@ -1357,6 +1393,7 @@ main :: () {
     // Compile-time defaults, overridable per run.
     max_turns = env_positive_int("JAGENT_MAX_TURNS", MAX_TURNS);
     bash_timeout_ms = env_positive_int("JAGENT_TIMEOUT_MS", BASH_TIMEOUT_MS);
+    max_repeats = env_positive_int("JAGENT_MAX_REPEATS", MAX_REPEATS);
 
     messages: [..] Message;
     array_add(*messages, Message.{ role = "system", content = SYSTEM_PROMPT });
@@ -1397,16 +1434,64 @@ main :: () {
 
         array_add(*messages, assistant);
 
+        // The loop-breaking notice, when this turn is the one that trips it.
+        break_reason: string;
+
         for assistant.tool_calls {
+            // Repetition check before running anything: `repeats` identical
+            // calls have already run at this point, so this one is the
+            // (repeats + 1)th.
+            repeats := command_repeats(it.command);
+
+            if repeats >= max_repeats {
+                break_reason = tprint(
+                    "you have asked for the same command % times and the result did not change:\n%\ndo not run it again; try something different, or answer with the task summary.",
+                    repeats + 1, it.command);
+                break;
+            }
+
             print("[bash #%] %\n", turn, highlight_bash(it.command, color));
 
             output := run_bash(it.command);
+            if repeats > 0 output = tprint(
+                "note: you have run this exact command % times; the result is the same as before.\n%",
+                repeats + 1, output);
+
+            command_remember(it.command);
 
             array_add(*messages, Message.{
                 role = "tool",
                 content = output,
                 tool_call_id = it.id,
             });
+        }
+
+        // Anything the break above left unanswered still gets a tool result, so
+        // a history that is handed back to the API never dangles a tool_call
+        // without one. The break notice is appended here too - the model hears
+        // about the loop in its own language - but the run ends right after, so
+        // the history is only the record of what happened.
+        for assistant.tool_calls {
+            answered := false;
+            for m: messages {
+                if m.role == "tool" && m.tool_call_id == it.id {
+                    answered = true;
+                    break;
+                }
+            }
+            if answered continue;
+
+            content := "error: this command was not run, the agent loop was stopped";
+            if break_reason.count > 0 content = break_reason;
+
+            array_add(*messages, Message.{ role = "tool", content = content, tool_call_id = it.id });
+        }
+
+        if break_reason.count > 0 {
+            print("[loop] %\n", break_reason);
+            // Not freed: tprint hands back temporary memory, which the temp
+            // allocator collects on its own.
+            return;
         }
     }
 
