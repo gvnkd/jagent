@@ -19,12 +19,6 @@
     process that frees almost nothing (the OS collects at exit).
 */
 
-#import "Basic";
-#import "Process";
-#import "Extensions/Json";
-#import "Extensions/Http";
-#import "Extensions/Environment";
-
 MAX_TURNS :: 10;            // model round trips one task may take
 BASH_TIMEOUT_MS :: 30_000;  // how long one command may run
 MAX_OUTPUT :: 16_000;       // bytes of command output handed back to the model
@@ -139,6 +133,12 @@ json_of_message :: (m: Message) -> Json_Value {
         json_set(*value, "tool_calls", calls);
     }
 
+    // Tool turns must point back at the call they answer, or the API
+    // rejects the request with "tool_call_id is not found".
+    if m.tool_call_id.count > 0 {
+        json_set(*value, "tool_call_id", json_string(m.tool_call_id));
+    }
+
     return value;
 }
 
@@ -209,11 +209,11 @@ chat_completion :: (base: string, key: string, body: string) -> (text: string, e
     });
     defer close(*response);
 
-    if error.kind != .NONE return "", tprint("the request failed: %", error_text(error));
+    if error.kind != .NONE return "", sprint("the request failed: %", error_text(error));
 
     if response.status != 200 {
         text, _ := read_text(*response); // the API's complaint, when it has one
-        result := tprint("the API answered %: %", response.status, text);
+        result := sprint("the API answered %: %", response.status, text);
         free(text);
         return "", result;
     }
@@ -222,7 +222,7 @@ chat_completion :: (base: string, key: string, body: string) -> (text: string, e
 
     if read_error.kind != .NONE {
         free(text);
-        return "", tprint("could not read the response: %", error_text(read_error));
+        return "", sprint("could not read the response: %", error_text(read_error));
     }
 
     return text, "";
@@ -234,7 +234,7 @@ parse_assistant :: (text: string) -> (ok: bool, message: Message, error_message:
     doc, error := from_json(Json_Value, text);
 
     if error.kind != .NONE {
-        problem := tprint("the API's reply is not valid JSON: %", error.message);
+        problem := sprint("the API's reply is not valid JSON: %", error.message);
         free_json(*error);
         return false, .{}, problem;
     }
@@ -243,13 +243,13 @@ parse_assistant :: (text: string) -> (ok: bool, message: Message, error_message:
     choices := json_member(*doc, "choices");
 
     if choices == null || json_count(choices) == 0 {
-        return false, .{}, "the API's reply has no choices";
+        return false, .{}, copy_string("the API's reply has no choices");
     }
 
     message := json_member(json_at(choices, 0), "message");
 
     if message == null {
-        return false, .{}, "the API's reply has no message";
+        return false, .{}, copy_string("the API's reply has no message");
     }
 
     result: Message;
@@ -270,7 +270,7 @@ parse_assistant :: (text: string) -> (ok: bool, message: Message, error_message:
             name := json_text(json_member(function, "name"));
 
             if name != "bash" {
-                return false, .{}, tprint("the model asked for the tool '%', but the only tool is bash", name);
+                return false, .{}, sprint("the model asked for the tool '%', but the only tool is bash", name);
             }
 
             arguments := json_text(json_member(function, "arguments"));
@@ -282,7 +282,7 @@ parse_assistant :: (text: string) -> (ok: bool, message: Message, error_message:
             }
 
             if call.command.count == 0 {
-                return false, .{}, "the bash call carried no command";
+                return false, .{}, copy_string("the bash call carried no command");
             }
 
             array_add(*result.tool_calls, call);
@@ -363,3 +363,9 @@ main :: () {
 
     print("stopped after % turns without a final answer\n", MAX_TURNS);
 }
+
+#import "Basic";
+#import "Process";
+#import "Extensions/Json";
+#import "Extensions/Http";
+#import "Extensions/Environment";
