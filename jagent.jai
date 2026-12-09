@@ -258,9 +258,8 @@ highlight_bash :: (command: string, color: bool) -> string {
         word := slice(command, word_start, command.count - word_start);
         sh_flush_word(*builder, word, expect_command && flags_pending == 0, color);
     }
-    if color {
-        append(*builder, ANSI_RESET);
-    }
+    // No trailing ANSI_RESET here: every styled word and span already closed
+    // its own escape, and a second reset would show up at the line end.
     return builder_to_string(*builder);
 }
 
