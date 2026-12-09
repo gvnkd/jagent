@@ -7,3 +7,5 @@
 .*.swo
 
 .direnv/
+__pycache__
+core.*
