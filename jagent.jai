@@ -71,7 +71,7 @@ When the task is done, answer with a short summary and no tool calls.
 
 .opencode/wiki/index.md :: useful information lives here
 if you have find some important information use .opencode/skills/llm-wiki/SKILL.md to update wiki-pages
-Make your notes to the llm-wiki right when you have found the information due to the session is ephemerial and if it fails then all the info was lost!
+Make your notes to the llm-wiki right when you have found the information due to the session is ephemerial and if it fails then all the info will lost!
 DONE
 
 // --- the one tool ----------------------------------------------------------
@@ -345,24 +345,11 @@ sh_lex :: (command: string) -> (tokens: [..] Bsh_Tok, error: string) {
         array_add(tokens, token);
     }
 
-    // The word run starting at pos^, quotes and backslash escapes handled;
-    // pos^ ends past it. Returns the class of its last character (telling the
-    // callers where a "#" may begin a comment) and any scan error. The cursor
-    // and error are pointers: a nested procedure cannot capture locals.
-    // The word run starting at `at` (passed as a pointer, since jaic 0.45
-    // nested procedures cannot capture enclosing locals), quotes and backslash
-    // escapes handled; `*at` ends past it. Returns the class of its last
-    // character (telling the callers where a "#" may begin a comment).
-    // The word run starting at `at` (passed as a pointer, since jaic 0.45
-    // nested procedures cannot capture enclosing locals), quotes and backslash
-    // escapes handled; `at.*` ends past it. Returns the class of its last
-    // character (telling the callers where a "#" may begin a comment).
-    // `n` (the command length) is captured by value.
     // The word run starting at `at` (a pointer, since jaic 0.45 nested
-    // procedures cannot capture enclosing locals at all — the source and its
-    // length are passed in too), quotes and backslash escapes handled;
-    // `at.*` ends past it. Returns the class of its last character (telling
-    // the callers where a "#" may begin a comment).
+    // procedures cannot capture enclosing locals at all — the source is passed
+    // in too), quotes and backslash escapes handled; `at.*` ends past it.
+    // Returns the class of its last character (telling the callers where a "#"
+    // may begin a comment).
     scan_word :: (at: *s64, source: string) -> Bsh_Word_Char {
         last := Bsh_Word_Char.NONE;
         p := at.*;
@@ -573,28 +560,30 @@ sh_parse_command_list :: (parser: *sh_parser) -> *Bsh_Expr {
     array_add(*list.children, first);
 
     while true {
-        // Newlines and ";" separate; "&&"/"||" separate and color as operators.
+        // Newlines and ";" separate; "&&"/"||" separate and color as
+        // operators. The separator is consumed exactly when recognized, so an
+        // operator that is not a separator ("|") ends the list instead of
+        // leaving the token in place to be re-eaten as one.
         separator: string = "";
         tok := sh_peek(parser);
         if tok.kind == .NEWLINE {
             separator = "\n";
-            parser.cursor += 1;
         } else if tok.kind == .OPERATOR {
             text := sh_tok_text(parser, tok);
             if text == ";" || text == "&&" || text == "||" {
                 separator = text;
-                parser.cursor += 1;
             }
         }
         if separator.count == 0 break;
+        parser.cursor += 1;
 
-        // Trailing separators (and blank lines) end the list.
-        if !sh_is_word_start(parser) && sh_peek(parser).kind != .COMMENT break;
-
-        // Skip redundant separator runs (";;", "&&\n").
+        // Skip redundant separator runs (";;", "&&\n") ...
         while sh_peek(parser).kind == .NEWLINE {
             parser.cursor += 1;
         }
+
+        // ... until a word can follow; trailing separators end the list.
+        if !sh_is_word_start(parser) && sh_peek(parser).kind != .COMMENT break;
 
         next := sh_parse_pipeline(parser);
         if next == null {
@@ -602,7 +591,7 @@ sh_parse_command_list :: (parser: *sh_parser) -> *Bsh_Expr {
             return null;
         }
         array_add(*list.children, next);
-        list.separator = ifx separator.count > 0 then separator else list.separator;
+        list.separator = separator;
     }
 
     return list;
