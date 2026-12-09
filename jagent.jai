@@ -48,6 +48,9 @@ You are working in a terminal.
 You have one tool: bash. Use it to inspect the machine and carry out the task step by step.
 You should use the bash tool read, create and edit files using default linux command line tools.
 When the task is done, answer with a short summary and no tool calls.
+
+.opencode/wiki/index.md :: useful information lives here
+if you have find some important information use .opencode/skills/llm-wiki/SKILL.md to update wiki-pages
 DONE
 
 // --- the one tool ----------------------------------------------------------
