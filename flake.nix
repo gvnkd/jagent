@@ -17,7 +17,7 @@
       nixpkgs,
       jacket,
       ...
-    }:
+    }@inputs:
     let
       inherit (nixpkgs) lib;
       systems = [
@@ -41,11 +41,72 @@
       packages = forAllSystems (
         system:
         let
+          pkgs = pkgsFor system;
           mbedtls = mbedtlsJaiFor system;
         in
         {
           inherit mbedtls;
           default = mbedtls;
+
+          # The harness itself, so `nix build .#packages.<system>.jagent` works
+          # and the check below can run it against the mock.
+          jagent = pkgs.stdenv.mkDerivation {
+            pname = "jagent";
+            version = "0.1.0";
+            src = lib.cleanSource ./.;
+
+            nativeBuildInputs = [
+              jacket.packages.${system}.default # jaic
+              mbedtls
+              pkgs.stdenv.cc
+              pkgs.stdenv.cc.bintools
+            ];
+
+            JAIC_STDLIB = "${jacketSrc}/stdlib";
+            JAIC_NATIVE_LIBS = "${mbedtls}/lib";
+
+            buildPhase = ''
+              runHook preBuild
+              # jaic unpacks/builds its crash runtime under a cache dir; the
+              # sandbox has no HOME, so point it at the build dir.
+              export HOME=$TMPDIR
+              export JAIC_CACHE_DIR=$TMPDIR/jaic-cache
+              jaic jagent.jai -exe jagent
+              runHook postBuild
+            '';
+
+            installPhase = ''
+              runHook preInstall
+              install -Dm755 jagent -t $out/bin
+              runHook postInstall
+            '';
+          };
+        }
+      );
+
+      # End-to-end test: starts mock_server.py and asserts the harness's
+      # streaming/non-streaming tool loops, the env overrides and the timeout
+      # path. Offline: no API key, no network.
+      checks = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+          jagent = self.packages.${system}.jagent;
+        in
+        rec {
+          # The test binds 127.0.0.1 mock servers; the nix sandbox forbids
+          # loopback networking, so this check runs without a chroot (like
+          # most network tests in nixpkgs, marked __noChroot).
+          default = pkgs.runCommand "jagent-test" {
+            nativeBuildInputs = [ jagent pkgs.python3 ];
+            __noChroot = true;
+          } ''
+            cp ${./test.sh} $TMPDIR/test.sh
+            cp ${./mock_server.py} $TMPDIR/mock_server.py
+            chmod +x $TMPDIR/test.sh
+            HOME=$TMPDIR $TMPDIR/test.sh $(command -v jagent)
+            touch $out
+          '';
         }
       );
 

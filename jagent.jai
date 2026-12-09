@@ -15,6 +15,8 @@
         JAGENT_MODEL      model name     (default gpt-4o-mini)
         JAGENT_STREAM     "0" disables streaming (enabled by default)
         JAGENT_DEBUG      "1" logs the raw event stream to stderr
+        JAGENT_MAX_TURNS  max model round trips (default 100)
+        JAGENT_TIMEOUT_MS per-command timeout in ms (default 30000)
 
     Replies stream in while the model "thinks": the assistant's text is
     printed as it arrives, server-sent event by server-sent event, and tool
@@ -25,9 +27,27 @@
     process that frees almost nothing (the OS collects at exit).
 */
 
-MAX_TURNS :: 100;           // model round trips one task may take
-BASH_TIMEOUT_MS :: 30_000;  // how long one command may run
+MAX_TURNS :: 100;           // default model round trips one task may take (JAGENT_MAX_TURNS overrides)
+BASH_TIMEOUT_MS :: 30_000;  // default per-command timeout, ms (JAGENT_TIMEOUT_MS overrides)
 MAX_OUTPUT :: 16_000;       // bytes of command output handed back to the model
+
+// Runtime-configurable knobs. main parses JAGENT_MAX_TURNS / JAGENT_TIMEOUT_MS
+// into these at startup; the constants above are the defaults.
+max_turns: int = MAX_TURNS;
+bash_timeout_ms: int = BASH_TIMEOUT_MS;
+
+// Reads a positive decimal integer from an environment variable; invalid or
+// absent values fall back to the default (with a warning for invalid ones).
+env_positive_int :: (name: string, default: int) -> int {
+    text := environment_variable(name);
+    if text.count == 0 return default;
+    value, ok, _ := string_to_int(text, 10, int);
+    if !ok || value <= 0 {
+        print("warning: %=\"%\" is not a positive integer; using default %\n", name, text, default);
+        return default;
+    }
+    return value;
+}
 
 Tool_Call :: struct {
     id: string;      // the call's id, echoed back in the tool result
@@ -75,7 +95,7 @@ run_bash :: (command: string) -> string {
     result, out, err, timed_out := run_command(
         "/bin/sh", "-c", command,
         capture_and_return_output = true,
-        timeout_ms = BASH_TIMEOUT_MS
+        timeout_ms = bash_timeout_ms
     );
     defer free(out);
     defer free(err);
@@ -84,7 +104,7 @@ run_bash :: (command: string) -> string {
     budget: s64 = MAX_OUTPUT;
 
     if timed_out {
-        append(*builder, tprint("error: the command timed out after % ms\n", BASH_TIMEOUT_MS));
+        append(*builder, tprint("error: the command timed out after % ms\n", bash_timeout_ms));
     } else if result.type == .EXITED {
         append(*builder, tprint("exit code: %\n", result.exit_code));
     } else if result.type == .SIGNALED {
@@ -606,6 +626,8 @@ main :: () {
         print("  JAGENT_API_KEY   api key       (optional)\n");
         print("  JAGENT_MODEL     model name    (default gpt-4o-mini)\n");
         print("  JAGENT_STREAM    \"0\" turns streaming off (default: on)\n");
+        print("  JAGENT_MAX_TURNS    max model round trips per task  (default %)\n", MAX_TURNS);
+        print("  JAGENT_TIMEOUT_MS   per-command timeout in ms       (default %)\n", BASH_TIMEOUT_MS);
         return;
     }
 
@@ -623,11 +645,15 @@ main :: () {
     // not speak SSE keep working through the one-JSON-document path below.
     streaming := environment_variable("JAGENT_STREAM") != "0";
 
+    // Compile-time defaults, overridable per run.
+    max_turns = env_positive_int("JAGENT_MAX_TURNS", MAX_TURNS);
+    bash_timeout_ms = env_positive_int("JAGENT_TIMEOUT_MS", BASH_TIMEOUT_MS);
+
     messages: [..] Message;
     array_add(*messages, Message.{ role = "system", content = SYSTEM_PROMPT });
     array_add(*messages, Message.{ role = "user", content = task });
 
-    for turn: 0..MAX_TURNS - 1 {
+    for turn: 0..max_turns - 1 {
         body := build_request(model, messages, streaming);
 
         assistant: Message;
@@ -663,7 +689,7 @@ main :: () {
         array_add(*messages, assistant);
 
         for assistant.tool_calls {
-            print("[bash] %\n", it.command);
+            print("[bash #%] %\n", turn, it.command);
 
             output := run_bash(it.command);
 
@@ -675,7 +701,7 @@ main :: () {
         }
     }
 
-    print("stopped after % turns without a final answer\n", MAX_TURNS);
+    print("stopped after % turns without a final answer\n", max_turns);
 }
 
 #import "Basic";

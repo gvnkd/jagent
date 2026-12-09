@@ -16,8 +16,11 @@ import json
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-# The command the fake model asks for on the first turn.
-COMMAND = "echo hello from the jagent mock && pwd"
+# The command the fake model asks for on the first turn; overridable so the timeout
+# path can be exercised (JAGENT_MOCK_COMMAND="sleep 3").
+import os
+
+COMMAND = os.environ.get("JAGENT_MOCK_COMMAND", "echo hello from the jagent mock && pwd")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -36,7 +39,7 @@ class Handler(BaseHTTPRequestHandler):
         if saw_tool_result:
             message = {
                 "role": "assistant",
-                "content": "The bash tool ran and reported back; there is nothing else to do.",
+                "content": "Tool result was: " + next(m.get("content", "") for m in messages if m.get("role") == "tool"),
             }
         else:
             message = {
