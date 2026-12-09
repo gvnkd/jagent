@@ -119,6 +119,151 @@ run_bash :: (command: string) -> string {
     return builder_to_string(*builder);
 }
 
+// --- bash command highlighting ---------------------------------------------
+
+// Colors a bash command line for the terminal, the way a syntax highlighter
+// would: words that open a command are bold green, words that look like
+// options are yellow, quoted spans cyan, shell operators blue. Only the
+// terminal display is colored; the model always receives the plain command.
+//
+// The tokenizer is deliberately naive - it knows nothing about variables,
+// command substitution or subshells beyond "an unmatched quote swallows
+// everything" - which is plenty for showing the model's commands at a glance.
+sh_word_char :: (c: u8) -> bool {
+    return is_alnum(c) || c == #char "_" || c == #char "-" || c == #char "." || c == #char "/" || c == #char ":" || c == #char "+" || c == #char "@";
+}
+
+// Whether an operator run introduces a new command (&&, ||, ;, |, |&, grouping)
+// as opposed to redirecting into a word (>, <, >>, 2>&1, ...).
+sh_op_is_separator :: (op: string) -> bool {
+    if op.count == 0 return false;
+    if op == "&&" || op == "||" || op == ";" return true;
+    if op == "|" || op == "|&" return true;
+    if op == "(" || op == "{" return true;
+    return false;
+}
+
+// Whether a word looks like a flag: it starts with "-".
+sh_is_flag :: (word: string) -> bool {
+    return word.count > 0 && word.data[0] == #char "-";
+}
+
+// Emits one word of a command line: a flag is yellow, the command of a
+// segment is bold green, anything else stays plain.
+sh_flush_word :: (builder: *String_Builder, word: string, is_command: bool, color: bool) {
+    is_flag := sh_is_flag(word);
+    if color && is_flag {
+        append(builder, ANSI_FLAG);
+    }
+    if color && is_command && !is_flag {
+        append(builder, ANSI_COMMAND);
+    }
+    append(builder, word);
+    if color && (is_flag || (is_command && !is_flag)) {
+        append(builder, ANSI_RESET);
+    }
+}
+
+// Emits a span (a quoted string or an operator run) wrapped in its style.
+sh_flush_span :: (builder: *String_Builder, span: string, style: string, color: bool) {
+    if color {
+        append(builder, style);
+        append(builder, span);
+        append(builder, ANSI_RESET);
+    } else {
+        append(builder, span);
+    }
+}
+
+highlight_bash :: (command: string, color: bool) -> string {
+    builder: String_Builder;
+    word_start: s64 = -1;
+    expect_command: bool = true; // the start of the line runs a program
+    flags_pending: s64 = 0;      // how many words the last flag still consumes as values (-C, -o, ...)
+    i: s64 = 0;
+    // Bound to locals: jaic 0.45's lexer misreads a single-quote char literal
+    // that sits inside an "||" chain.
+    double_quote := #char "\"";
+    single_quote := #char "'";
+
+    while i < command.count {
+        c := command.data[i];
+
+        if is_space(c) {
+            if word_start >= 0 {
+                word := slice(command, word_start, i - word_start);
+                sh_flush_word(*builder, word, expect_command && flags_pending == 0, color);
+                // A flag consumes the next word as its value; the word after
+                // that can be the command again ("git -C dir status").
+                if sh_is_flag(word) {
+                    flags_pending = 1;
+                } else if flags_pending > 0 {
+                    flags_pending -= 1;
+                }
+                expect_command = false;
+                word_start = -1;
+            }
+            append(*builder, c);
+            i += 1;
+        }
+        else if c == double_quote || c == single_quote {
+            if word_start >= 0 {
+                word := slice(command, word_start, i - word_start);
+                sh_flush_word(*builder, word, expect_command && flags_pending == 0, color);
+                if sh_is_flag(word) {
+                    flags_pending = 1;
+                } else if flags_pending > 0 {
+                    flags_pending -= 1;
+                }
+                expect_command = false;
+                word_start = -1;
+            }
+            end := i + 1;
+            while end < command.count && command.data[end] != c end += 1;
+            if end < command.count end += 1; // include the closing quote; an unterminated one runs to the end of the line
+            sh_flush_span(*builder, slice(command, i, end - i), ANSI_STRING, color);
+            i = end;
+        }
+        else if sh_word_char(c) {
+            if word_start < 0 {
+                word_start = i;
+            }
+            i += 1;
+        }
+        else {
+            // Operators (&&, |, >, ;, ...) and stray punctuation: colored as a
+            // run, so ">>" or "2>&1" stays one piece.
+            if word_start >= 0 {
+                word := slice(command, word_start, i - word_start);
+                sh_flush_word(*builder, word, expect_command && flags_pending == 0, color);
+                if sh_is_flag(word) {
+                    flags_pending = 1;
+                } else if flags_pending > 0 {
+                    flags_pending -= 1;
+                }
+                expect_command = false;
+                word_start = -1;
+            }
+            end := i;
+            while end < command.count && !sh_word_char(command.data[end]) && !is_space(command.data[end]) end += 1;
+            op := slice(command, i, end - i);
+            sh_flush_span(*builder, op, ANSI_OPERATOR, color);
+            expect_command = sh_op_is_separator(op);
+            flags_pending = 0;
+            i = end;
+        }
+    }
+
+    if word_start >= 0 {
+        word := slice(command, word_start, command.count - word_start);
+        sh_flush_word(*builder, word, expect_command && flags_pending == 0, color);
+    }
+    if color {
+        append(*builder, ANSI_RESET);
+    }
+    return builder_to_string(*builder);
+}
+
 // --- the conversation, as JSON ---------------------------------------------
 
 // A member of an object, or null. Unlike json_get this survives a null object.
@@ -271,9 +416,15 @@ chat_completion :: (base: string, key: string, body: string) -> (text: string, e
 // arguments JSON.
 Stream_Piece :: enum { NONE; THINKING; ANSWER; } // what the last printed delta was
 
-// Thinking is shown dimmed; answers in the terminal's default color.
+// Thinking is shown dimmed; answers in the terminal's default color. Bash
+// command lines get green commands, yellow flags, cyan strings, blue
+// operators.
 ANSI_RESET    :: "\x1b[0m";
 ANSI_THINKING :: "\x1b[90m";
+ANSI_COMMAND  :: "\x1b[1;32m"; // bold green: the program being run
+ANSI_FLAG     :: "\x1b[33m";   // yellow: arguments starting with "-"
+ANSI_STRING   :: "\x1b[36m";   // cyan: single/double-quoted strings
+ANSI_OPERATOR :: "\x1b[34m";   // blue: shell operators like &&, |, >, ;
 
 Stream_State :: struct {
     content: String_Builder;   // the model's text, printed as it arrives
@@ -645,6 +796,9 @@ main :: () {
     // not speak SSE keep working through the one-JSON-document path below.
     streaming := environment_variable("JAGENT_STREAM") != "0";
 
+    // Bash command lines are syntax-highlighted only on a terminal.
+    color := stdout_is_tty();
+
     // Compile-time defaults, overridable per run.
     max_turns = env_positive_int("JAGENT_MAX_TURNS", MAX_TURNS);
     bash_timeout_ms = env_positive_int("JAGENT_TIMEOUT_MS", BASH_TIMEOUT_MS);
@@ -689,7 +843,7 @@ main :: () {
         array_add(*messages, assistant);
 
         for assistant.tool_calls {
-            print("[bash #%] %\n", turn, it.command);
+            print("[bash #%] %\n", turn, highlight_bash(it.command, color));
 
             output := run_bash(it.command);
 
