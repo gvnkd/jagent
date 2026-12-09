@@ -14,6 +14,18 @@ set -eu
 
 cd "$(dirname "$0")"
 PYTHON="${PYTHON:-python3}"
+# The jagent knobs this suite reasons about. The dev shell exports them
+# (.envrc -> `use flake`), and every check below asserts either what jagent
+# sends by default or what it does with one override: an inherited
+# JAGENT_THINKING or JAGENT_MAX_TOKENS would leak into the "the default sends
+# neither parameter" checks and fail them. So each knob is cleared here and
+# re-set per run, which makes the suite independent of the shell it runs in.
+unset JAGENT_THINKING JAGENT_MAX_TOKENS JAGENT_STREAM JAGENT_MAX_TURNS
+unset JAGENT_TIMEOUT_MS JAGENT_MAX_REPEATS JAGENT_API_KEY JAGENT_MODEL
+unset JAGENT_DEBUG
+# JAGENT_API_BASE is set per run; cleared so an inherited one cannot point a
+# check at a real endpoint (the last section deliberately aims at a dead port).
+unset JAGENT_API_BASE
 PORT_MAIN=8901
 PORT_SLEEP=8902
 PORT_LOOP=8903
