@@ -9,3 +9,6 @@
 .direnv/
 __pycache__
 core.*
+
+# Agent workspace (wiki, skills) - local only, never committed.
+.agent/
