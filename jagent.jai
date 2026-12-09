@@ -25,7 +25,7 @@
     process that frees almost nothing (the OS collects at exit).
 */
 
-MAX_TURNS :: 10;            // model round trips one task may take
+MAX_TURNS :: 100;           // model round trips one task may take
 BASH_TIMEOUT_MS :: 30_000;  // how long one command may run
 MAX_OUTPUT :: 16_000;       // bytes of command output handed back to the model
 
@@ -43,7 +43,13 @@ Message :: struct {
     tool_call_id: string;       // tool turns only
 }
 
-SYSTEM_PROMPT :: "You are a coding agent working in a terminal.\nYou have one tool: bash. Use it to inspect the machine and carry out the task step by step.\nWhen the task is done, answer with a short summary and no tool calls.\n";
+SYSTEM_PROMPT :: #string DONE
+You are a coding agent working in a terminal.
+You have one tool: bash. Use it to inspect the machine and carry out the task step by step.
+You should use the bash tool read, create and edit files using default linux command line tools.
+To write a file use `<< 'EOF' > path_to_file ` construction.
+When the task is done, answer with a short summary and no tool calls.
+DONE
 
 // --- the one tool ----------------------------------------------------------
 
