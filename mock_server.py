@@ -22,7 +22,9 @@ parsing and tool loop end to end.
     JAGENT_MOCK_SYNC="1" makes the asked call carry "sync": true, so jagent runs
     the command to the end inside the call instead of starting it detached. The
     tests use it to exercise the synchronous path; every call without it is
-    asynchronous by default.
+    asynchronous by default. JAGENT_MOCK_SYNC_STRING="1" spells the flag as the
+    string "true" instead - what a model sends when the schema declared the
+    property a string - which the harness must read as set all the same.
 
     JAGENT_MOCK_LOG_REQUEST=1 logs every request body, which is how the tests
     check what the model was actually sent (reasoning_effort, max_tokens, the
@@ -57,6 +59,11 @@ CWD = os.environ.get("JAGENT_MOCK_CWD", "")
 # where the "[done]" notification must arrive (it is injected at the start of
 # every turn, so it is in the history the second request carries).
 SYNC = os.environ.get("JAGENT_MOCK_SYNC", "")
+# JAGENT_MOCK_SYNC_STRING="1" makes the asked call carry "sync": "true" - the
+# flag spelled as a string, the way a model answers a schema that declared the
+# property a string. The harness must read that spelling as set; the tests
+# exercise the lenient parse.
+SYNC_STRING = os.environ.get("JAGENT_MOCK_SYNC_STRING", "")
 # One line at startup naming what this mock will ask for, so a log of a run says
 # which environment the mock was started with.
 print("mock: asking for %r in %r" % (COMMAND, CWD or "the default directory"), file=sys.stderr, flush=True)
@@ -70,6 +77,8 @@ def arguments_for(command):
         arguments["cwd"] = CWD
     if SYNC:
         arguments["sync"] = True
+    if SYNC_STRING:
+        arguments["sync"] = "true"
     return arguments
 
 

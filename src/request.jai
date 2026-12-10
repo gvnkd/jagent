@@ -66,18 +66,36 @@ json_of_message :: (m: Message) -> Json_Value {
 }
 
 // The JSON boolean of a value, or false for anything else (including "absent").
+//
+// A model that was shown a string-typed "sync" property sends "true" as a
+// string; accept that spelling too, or the flag silently never sets and
+// every call runs detached - the schema below declares the boolean type,
+// but not every caller reads it.
 json_flag :: (value: *Json_Value) -> bool {
     if value == null return false;
     flag, ok := json_as_bool(value);
-    return ok && flag;
+    if ok return flag;
+
+    text, is_text := json_as_string(value);
+    return is_text && text == "true";
 }
 
 // One string property of the tool's argument object, as the API wants it: a
 // type, and the description the model reads when it decides whether to fill it
-// in. Both properties of this tool are plain strings.
+// in. `command` and `cwd` are plain strings.
 json_string_property :: (description: string) -> Json_Value {
     property := json_object();
     json_set(*property, "type", json_string("string"));
+    json_set(*property, "description", json_string(description));
+    return property;
+}
+
+// The boolean sibling of json_string_property, for the "sync" flag: a model
+// told the property is a string answers with one ("sync": "true"), which the
+// parser then cannot read as a flag.
+json_bool_property :: (description: string) -> Json_Value {
+    property := json_object();
+    json_set(*property, "type", json_string("boolean"));
     json_set(*property, "description", json_string(description));
     return property;
 }
@@ -123,7 +141,7 @@ tools_json :: () -> Json_Value {
     json_set(*properties, "cwd", json_string_property(
         "Optional: the directory this one command runs in, instead of the working directory named in the description above. Absolute path; the command does not run at all if the directory does not exist."
     ));
-    json_set(*properties, "sync", json_string_property(
+    json_set(*properties, "sync", json_bool_property(
         "Optional: true runs the command to the end inside this call and returns its exit code, stdout and stderr as one report. Use it only when the result is needed right now. The default is asynchronous: the command starts in the background and returns at once - the tool result only says it started, there is no timeout, and when it finishes the harness prints a notification at the start of the agent's next turn (that line is the only 'it is done' signal); the output is in /tmp/jagent-async-<pid>-<n>.log."
     ));
     // Only `command` is required: `cwd` is the optional override, and a schema

@@ -15,6 +15,9 @@
 # round-trips the wire, and JAGENT_PENDING_LINES caps the batch. Section 14
 # guards the async contract itself: the call must answer before a slow
 # command has finished, which the "[done]" line's own elapsed time proves.
+# Section 15 guards the sync flag's spelling: the schema declares it a
+# boolean, and the parser also accepts the string "true" a model was taught
+# by an older string-typed schema.
 #
 # Usage: ./test.sh [path-to-jagent]   (default: ./jagent, or builds a temp one)
 set -eu
@@ -73,6 +76,7 @@ cleanup() {
     [ -n "${M5:-}" ] && kill "$M5" 2>/dev/null
     [ -n "${M6:-}" ] && kill "$M6" 2>/dev/null
     [ -n "${M7:-}" ] && kill "$M7" 2>/dev/null
+    [ -n "${M8:-}" ] && kill "$M8" 2>/dev/null
     rm -rf "$WORK_DIR" 2>/dev/null
     return 0
 }
@@ -442,5 +446,23 @@ if [ "$elapsed" -lt 1500 ]; then
     fail "the async call waited for the command: [done] reports only ${elapsed} ms for a 2-second command"
 fi
 kill "$M7" 2>/dev/null || true
+
+echo "15/15 a string-spelled sync flag still runs synchronously"
+# A model answers the schema it was shown: when "sync" was declared a string
+# property it sent "true" as a string, which the harness used to read as
+# "not set" - every call ran detached, and the model could never wait for
+# a result. The schema declares the boolean type now, and the parser also
+# accepts the string spelling.
+PORT_SYNCSTR=8910
+JAGENT_MOCK_SYNC_STRING=1 JAGENT_MOCK_LOG_REQUEST=1 JAGENT_MOCK_COMMAND="echo sync-string-result" "$PYTHON" mock_server.py "$PORT_SYNCSTR" >"$MOCK_LOG_DIR/syncstr.log" 2>&1 &
+M8=$!
+wait_for_port "$PORT_SYNCSTR"
+SYNCSTR_BASE="http://127.0.0.1:$PORT_SYNCSTR/v1"
+out=$(JAGENT_STREAM=0 JAGENT_API_BASE="$SYNCSTR_BASE" "$BIN" "run it and tell me" 2>/dev/null)
+expect_contains "$out" 'exit code: 0' "a string-spelled sync flag ran to the end inside the call"
+expect_contains "$out" 'sync-string-result' "the tool result carries the output"
+expect_not_contains "$out" 'async: started with pid' "the call was not started detached"
+expect_contains "$(request_with "$MOCK_LOG_DIR/syncstr.log" '"tools"')" '"sync": {"type": "boolean"' "the schema declares sync as a boolean"
+kill "$M8" 2>/dev/null || true
 
 echo "all checks passed"
