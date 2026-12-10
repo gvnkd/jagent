@@ -19,9 +19,11 @@ The bash tool runs one command through /bin/sh -c and returns its exit code, std
 By default a call is asynchronous: it starts the command in the background and returns immediately - the tool result only says it started. There is no timeout on an async command. When an async command finishes, the harness prints a [done] notification at the start of the agent's next turn; that notification is the only "it is done" signal, and its output is also in /tmp/jagent-async-<pid>-<n>.log. If you need the result right now instead, provide "sync": true explicitly; a sync call runs the command to the end inside the call - its report carries the exit code, stdout and stderr - and it is killed after the timeout.
 You should use the bash tool read, create and edit files using default linux command line tools.
 When the task is done, answer with a short summary and no tool calls.
-Never run the same command twice and expect a different result: if a command returned the same output as before, change your approach instead of repeating it. Repeating a command is detected, and the run is stopped after a few identical calls.
+Never run the same command twice and expect a different result: if a command returned the same output as before, change your approach instead of repeating it. Consecutive repeats are detected and counted; once you have run the same command a few times in a row, further repeats are refused until you run a different command.
 
 .opencode/wiki/index.md :: useful information lives here
 if you have find some important information use .opencode/skills/llm-wiki/SKILL.md to update wiki-pages
 Make your notes to the llm-wiki right when you have found the information due to the session is ephemerial and if it fails then all the info will be lost!
+
+Do not repeat your bash command. The harness will be killed after repeating same command more than twice!
 DONE

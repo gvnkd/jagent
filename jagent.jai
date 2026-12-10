@@ -30,8 +30,8 @@
         JAGENT_DEBUG      "1" logs the raw event stream to stderr
         JAGENT_MAX_TURNS  max model round trips (default 100)
         JAGENT_TIMEOUT_MS per-command timeout in ms (default 30000)
-        JAGENT_MAX_REPEATS  how many times the same command may be asked for
-                         before the loop is broken (default 3)
+        JAGENT_MAX_REPEATS  how many times in a row the same command may run
+                         before further repeats are refused (default 3)
         JAGENT_THINKING   thinking effort: off (default), low, high, xhigh;
                          sent to the API as "reasoning_effort"
         JAGENT_MAX_TOKENS output token budget sent as "max_tokens"
@@ -45,8 +45,8 @@
     calls are reassembled from their fragments.
 
     Repetition is watched for: an agent that asks for the same command over
-    and over gets told so, and once the third identical command has run the
-    loop is broken instead of burning turns.
+    and over gets told so, and once three identical commands in a row have
+    run, further repeats are refused (with a note to try something else).
 
     This is a teaching harness, not a production one: no retry
     logic, no sandboxing beyond the timeout, and the conversation lives in one

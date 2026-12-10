@@ -195,12 +195,15 @@ marker_line :: (text: string, marker: string) -> string {
 // `text` as a single-quoted shell word: the only quoting /bin/sh cannot undo,
 // because a single quote cannot appear inside single quotes - close, escaped,
 // reopen. Used to hand the model's command to the launcher script untouched.
+// Note the doubled backslash in the Jai literal: jaic reads "\'" as a bare
+// quote (dropping the backslash), which unquoted backslashes and quotes in the
+// model's command once they reached the shell; "\\'" keeps the backslash.
 shell_quote :: (text: string) -> string {
     builder: String_Builder;
     append(*builder, "'");
     for i: 0..text.count - 1 {
         if text[i] == #char "'" {
-            append(*builder, "'\''");
+            append(*builder, "'\\''");
         } else {
             append(*builder, text[i]);
         }

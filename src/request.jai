@@ -134,9 +134,9 @@ tools_json :: () -> Json_Value {
     append(*description, tprint("The command starts in the working directory %; relative paths are resolved against it.", cwd));
     append(*description, " Every call is a fresh shell: cd, exported variables and background jobs do not carry over to the next call, so send one command or one pipeline per call and give absolute paths when in doubt. ");
     append(*description, "By default a call is asynchronous: it starts the command in the background and returns at once - the tool result only says it started, there is no timeout, and when the command finishes the harness prints a notification at the start of the next turn; the output is in /tmp/jagent-async-<pid>-<n>.log. ");
-    append(*description, tprint("Set \"sync\": true to run the command to the end inside the call instead: stdin is closed, a command that reads it sees end of file; output is cut to the last % bytes; the command is killed after % ms.", MAX_OUTPUT, bash_timeout_ms));
+    append(*description, tprint("Set \"sync\": true to run the command to the end inside the call instead: stdin is closed, a command that reads it sees end of file; output is cut to the first % bytes; the command is killed after % ms.", MAX_OUTPUT, bash_timeout_ms));
     append(*description, " Nothing is sandboxed - the commands run with your own user's rights. ");
-    append(*description, "Ask for the same command again only if the machine changed since last time: an identical call is reported back, and repeating it stops the run.");
+    append(*description, "Ask for the same command again only if the machine changed since last time: consecutive identical calls are reported back, and repeating one past the limit is refused.");
     json_set(*function, "description", json_string(builder_to_string(*description)));
 
     parameters := json_object();

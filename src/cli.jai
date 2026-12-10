@@ -21,7 +21,7 @@ print_usage :: () -> bool {
     print("  JAGENT_STREAM    \"0\" turns streaming off (default: on)\n");
     print("  JAGENT_MAX_TURNS    max model round trips per task  (default %)\n", MAX_TURNS);
     print("  JAGENT_TIMEOUT_MS   per-command timeout in ms       (default %)\n", BASH_TIMEOUT_MS);
-    print("  JAGENT_MAX_REPEATS  identical commands before break  (default %)\n", MAX_REPEATS);
+    print("  JAGENT_MAX_REPEATS  identical commands in a row before refusal (default %)\n", MAX_REPEATS);
     print("  JAGENT_THINKING   thinking effort: off/low/high/xhigh (default off)\n");
     print("  JAGENT_MAX_TOKENS output token budget sent as max_tokens (default %; 0 omits)\n", MAX_TOKENS);
     print("  JAGENT_CWD       directory bash commands run in     (default: this one)\n");

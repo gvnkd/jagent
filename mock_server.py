@@ -13,7 +13,11 @@ parsing and tool loop end to end.
     JAGENT_STREAM=0 JAGENT_API_BASE=http://127.0.0.1:8399/v1 ./jagent "do the thing"  # no streaming
 
     JAGENT_MOCK_MODE="loop" makes it repeat one command on every turn instead of
-    answering, which is what jagent's loop detection breaks out of.
+    answering, which is what jagent's repeat gate refuses (without ending the run).
+
+    JAGENT_MOCK_SEQUENCE='["cmd1", ["bg1", "bg2"], "cmd3"]' asks for each entry
+    in order (a string runs synchronously; a list of strings issues those calls
+    asynchronously in one turn), then answers in prose once the sequence ends.
 
     JAGENT_MOCK_CWD makes every command it asks for name that directory, so the
     optional "cwd" argument of the bash tool can be exercised (the tests run one
@@ -51,6 +55,11 @@ COMMAND = os.environ.get("JAGENT_MOCK_COMMAND", "echo hello from the jagent mock
 # every turn, never answers in prose, so a client that watches for repeated tool
 # calls has something to detect.
 MODE = os.environ.get("JAGENT_MOCK_MODE", "")
+
+# JAGENT_MOCK_SEQUENCE is a JSON list of steps: a string asks for that command
+# synchronously, a list of strings asks for those commands asynchronously in
+# one turn. After the last step the mock answers in prose.
+SEQUENCE = json.loads(os.environ.get("JAGENT_MOCK_SEQUENCE", "")) if os.environ.get("JAGENT_MOCK_SEQUENCE") else []
 
 # JAGENT_MOCK_CWD makes every command the mock asks for carry a "cwd" argument,
 # the optional second parameter of jagent's bash tool: the directory that one
@@ -151,10 +160,33 @@ class Handler(BaseHTTPRequestHandler):
 
         # A tool result in the history means the command already ran: answer in
         # prose. The "loop" mode never answers, it asks for the same command on
-        # every turn, which is what a client with loop detection has to break.
-        saw_tool_result = MODE != "loop" and any(m.get("role") == "tool" for m in messages)
+        # every turn, which is what a client with loop detection has to refuse.
+        tool_results = sum(1 for m in messages if m.get("role") == "tool")
+        saw_tool_result = MODE != "loop" and tool_results > 0
 
-        if saw_tool_result:
+        if SEQUENCE and tool_results < len(SEQUENCE):
+            step = SEQUENCE[tool_results]
+            commands = [step] if isinstance(step, str) else step
+            message = {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_%d_%d" % (turns, i),
+                        "type": "function",
+                        "function": {
+                            "name": "bash",
+                            "arguments": json.dumps(
+                                {"command": cmd, "sync": True} if isinstance(step, str) else {"command": cmd}
+                            ),
+                        },
+                    }
+                    for i, cmd in enumerate(commands)
+                ],
+            }
+        elif SEQUENCE:
+            message = {"role": "assistant", "content": "sequence done"}
+        elif saw_tool_result:
             message = {
                 "role": "assistant",
                 "content": "Tool result was: " + next(m.get("content", "") for m in messages if m.get("role") == "tool"),

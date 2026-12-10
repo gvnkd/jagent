@@ -8,14 +8,13 @@
 //
 // Three things here are worth knowing before editing it:
 //
-// - Loop breaking. A tool call that repeats a command already run max_repeats
-//   times is not run at all; the turn ends with a tool message explaining why.
-//   Every tool call gets a result, answered or not, so the history handed back
-//   to the API never dangles a tool_call without one.
+// - Repeat gate. A tool call that repeats a command already run max_repeats
+//   times in a row is not run; instead it gets a tool message telling the
+//   model not to repeat the command, and the session goes on so the model can
+//   try something else. Every tool call gets a result, run or refused, so the
+//   history handed back to the API never dangles a tool_call without one.
 // - In streaming mode the answer is already on screen, printed delta by delta
 //   in src/sse.jai, so it is not printed again here.
-// - `break_reason` comes from tprint, which returns temporary memory. It is
-//   deliberately never freed.
 
 // One task, turn by turn, until the model answers or max_turns runs out.
 agent_turns :: (task: string, base: string, key: string, model: string, streaming: bool, color: bool) {
@@ -71,25 +70,33 @@ agent_turns :: (task: string, base: string, key: string, model: string, streamin
 
         array_add(*messages, assistant);
 
-        // The loop-breaking notice, when this turn is the one that trips it.
-        break_reason: string;
-
         for assistant.tool_calls {
             // Repetition check before running anything: `repeats` identical
-            // calls have already run at this point, so this one is the
-            // (repeats + 1)th. The key is the command *and* the directory it
-            // runs in, so the same command asked from two directories is two
-            // questions rather than a false repeat.
+            // calls have already run in a row at this point, so this one would
+            // be the (repeats + 1)th. The key is the command *and* the directory
+            // it runs in, so the same command asked from two directories is two
+            // questions rather than a false repeat. Any other command run in
+            // between resets the streak (src/loop.jai).
             what := command_key(it);
             repeats := command_repeats(what);
 
             if repeats >= max_repeats {
                 what_text := it.command;
                 if it.name == "ask_user" what_text = "(ask_user questionnaire)";
-                break_reason = tprint(
-                    "you have asked for the same command % times and the result did not change:\n%\ndo not run it again; try something different, or answer with the task summary.",
+                // Not freed: tprint hands back temporary memory, which the temp
+                // allocator collects on its own. Refuse this one call and keep
+                // the session going - the model reads the refusal as the tool
+                // result and can take a different approach.
+                refusal := tprint(
+                    "error: you have already run this exact command % times in a row; it was not run again.\n%\ndo not run it again - try a different command or approach, or answer with the task summary if the task is done.",
                     repeats + 1, what_text);
-                break;
+                print("[loop] %\n", refusal);
+                array_add(*messages, Message.{
+                    role = "tool",
+                    content = refusal,
+                    tool_call_id = it.id,
+                });
+                continue;
             }
 
             // The transcript line names the tool that ran: [bash #N] for a
@@ -101,46 +108,30 @@ agent_turns :: (task: string, base: string, key: string, model: string, streamin
                 print("[bash #%] %\n", turn, highlight_bash(it.command, color));
             }
             output := run_tool(it);
-            if repeats > 0 output = tprint(
-                "note: you have run this exact command % times; the result is the same as before.\n%",
-                repeats + 1, output);
 
-            command_remember(what);
+            // Only claim the output stayed the same when it really did: a
+            // command repeated after an edit produces different output, and
+            // telling the model otherwise makes it think the tool is stuck.
+            same_output := repeats > 0 && command_same_output(what, output);
+            command_remember(what, output, it.sync);
+
+            if repeats > 0 {
+                if same_output {
+                    output = tprint(
+                        "note: you have run this exact command % times in a row and the output is identical; do not run it again expecting a different result.\n%",
+                        repeats + 1, output);
+                } else {
+                    output = tprint(
+                        "note: you have run this exact command % times in a row; only repeat it if the machine state changed, otherwise try a different approach.\n%",
+                        repeats + 1, output);
+                }
+            }
 
             array_add(*messages, Message.{
                 role = "tool",
                 content = output,
                 tool_call_id = it.id,
             });
-        }
-
-        // Anything the break above left unanswered still gets a tool result, so
-        // a history that is handed back to the API never dangles a tool_call
-        // without one. The break notice is appended here too - the model hears
-        // about the loop in its own language - but the run ends right after, so
-        // the history is only the record of what happened.
-        for assistant.tool_calls {
-            answered := false;
-            for m: messages {
-                if m.role == "tool" && m.tool_call_id == it.id {
-                    answered = true;
-                    break;
-                }
-            }
-            if answered continue;
-
-            content := "error: this command was not run, the agent loop was stopped";
-            if break_reason.count > 0 content = break_reason;
-
-            array_add(*messages, Message.{ role = "tool", content = content, tool_call_id = it.id });
-        }
-
-        if break_reason.count > 0 {
-            print("[loop] %\n", break_reason);
-            // Not freed: tprint hands back temporary memory, which the temp
-            // allocator collects on its own.
-            notify_all();
-            return;
         }
     }
 

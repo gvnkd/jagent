@@ -10,7 +10,7 @@
 MAX_TURNS :: 100;           // default model round trips one task may take (JAGENT_MAX_TURNS overrides)
 BASH_TIMEOUT_MS :: 30_000;  // default per-command timeout, ms (JAGENT_TIMEOUT_MS overrides)
 MAX_OUTPUT :: 16_000;       // bytes of command output handed back to the model
-MAX_REPEATS :: 3;           // identical commands allowed before the loop is broken
+MAX_REPEATS :: 3;           // identical commands in a row allowed before repeats are refused
 MAX_TOKENS :: 65_536;       // output token budget sent to the API (0 omits max_tokens)
 THINKING :: "off";          // reasoning effort sent as "reasoning_effort" ("off" omits it)
 PENDING_NOTIFICATION_LINES :: 4; // async-command notifications kept per turn (JAGENT_PENDING_LINES overrides)

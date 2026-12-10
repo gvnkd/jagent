@@ -37,47 +37,57 @@ drain_pending :: () -> string {
     sleep_milliseconds(200);
 
     builder: String_Builder;
-    reaped := false;
+    reaped: [..] string;
 
-    // Finish notifications run oldest-last so the most recent command is the
-    // last line of the batch; the per-turn cap (below) and the model both
-    // care most about the newest.
+    // Remove finished commands newest-first (so removing by index never
+    // shifts an unvisited slot), then emit oldest-first so the most recent
+    // notification is the last one in the batch - the per-turn cap below and
+    // the model both care most about the newest. Reverse iteration in Jai
+    // takes an ascending range: "for < i: count-1..0" is an empty range.
     count := pending_commands.count;
     if count == 0 return "";
-    for < i: count - 1..0 {
+    for < i: 0..count - 1 {
         item := pending_commands[i];
         if !pending_finished(item) continue;
-        pending_reap(*builder, item);
+        note_builder: String_Builder;
+        pending_reap(*note_builder, item);
+        array_add(*reaped, builder_to_string(*note_builder));
         array_ordered_remove_by_index(*pending_commands, i);
-        reaped = true;
     }
 
-    if !reaped return "";
+    if reaped.count == 0 return "";
+    for < j: 0..reaped.count - 1 {
+        append(*builder, reaped[j]);
+        // Terminate each notification so two back-to-back reaps never glue
+        // the next "[done]" onto the tail of a command with no trailing \n.
+        append(*builder, "\n");
+    }
 
     text := builder_to_string(*builder);
 
-    // Keep at most `pending_notification_lines` lines of the batch, the most
-    // recent ones. The history gets exactly what the screen shows, so the
-    // model never reads about a notification it could not see.
+    // Keep at most `pending_notification_lines` notifications of the batch,
+    // the most recent ones. A notification starts with "[done]" and owns its
+    // multi-line output tail, so split on "\n[done]" rather than bare "\n":
+    // splitting on bare newlines used to cut off the header and leading
+    // output of any command that printed more than a few lines, leaving the
+    // model with an unexplained fragment and no exit code. The history gets
+    // exactly what the screen shows, so the model never reads about a
+    // notification it could not see.
     keep := pending_notification_lines;
     if keep <= 0 keep = 1;
-    lines := split(text, "\n");
-    shown := 0;
-    for lines if it.count > 0 shown += 1;
-    if shown <= keep return text;
+    notes := split(text, "\n[done]");
+    if notes.count <= keep return text;
 
-    dropped := shown - keep;
+    dropped := notes.count - keep;
     out: String_Builder;
-    appended := 0;
-    for lines {
-        if it.count == 0 continue;
-        if dropped > 0 {
-            dropped -= 1;
-            continue;
-        }
-        if appended > 0 append(*out, "\n");
-        append(*out, it);
-        appended += 1;
+    for i: dropped..notes.count - 1 {
+        // Restore the "[done]" the split stripped off the first kept note,
+        // and the "\n[done]" separator between the ones after it. Starting
+        // with "[done]" (not "\n[done]") keeps append_pending_notice from
+        // seeing an empty first fragment and dropping the marker.
+        if i > dropped append(*out, "\n[done]");
+        else if i > 0 append(*out, "[done]");
+        append(*out, notes[i]);
     }
     free(text);
     return builder_to_string(*out);
@@ -89,7 +99,7 @@ drain_pending :: () -> string {
 notify_all :: () {
     count := pending_commands.count;
     if count == 0 return;
-    for < i: count - 1..0 {
+    for < i: 0..count - 1 {
         item := pending_commands[i];
         while !pending_finished(item) {
             sleep_milliseconds(50);
