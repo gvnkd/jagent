@@ -21,6 +21,9 @@ command_history: [..] string;
 // directory - every call a model makes without the optional argument - key on
 // the command alone, so loop detection is exactly what it was before.
 command_key :: (call: Tool_Call) -> string {
+    // An ask_user call has no command; the questions document is what it
+    // asks, so that is what repeats are measured by.
+    if call.name == "ask_user" return tprint("(ask_user) %", call.questions);
     if call.cwd.count == 0 return call.command;
     return tprint("(cd %) %", call.cwd, call.command);
 }

@@ -80,6 +80,40 @@ run_stream_call :: (call: *Stream_Call) {
     call.ok, call.message, call.error_message = stream_exchange(call.base, call.key, call.body);
 }
 
+// One tool call out of the wire: the function name decides which arguments
+// are read. bash carries command/cwd/sync; ask_user carries the questions
+// document. An unknown name is the model asking for a tool that does not
+// exist, and the exchange fails on it - a history that cannot be answered is
+// worse than a loud error.
+tool_call_from_json :: (name: string, arguments: string) -> (call: Tool_Call, error_message: string) {
+    call: Tool_Call;
+    call.name = name;
+
+    args, args_error := from_json(Json_Value, arguments);
+    if args_error.kind == .NONE {
+        if name == "ask_user" {
+            call.questions = json_text(json_member(*args, "questions"));
+        } else {
+            call.command = json_text(json_member(*args, "command"));
+            call.cwd = json_text(json_member(*args, "cwd"));
+            call.sync = json_flag(json_member(*args, "sync"));
+        }
+        free_json(*args);
+    }
+
+    if name == "ask_user" {
+        if call.questions.count == 0 {
+            return call, copy_string("the ask_user call carried no questions");
+        }
+    } else {
+        if call.command.count == 0 {
+            return call, copy_string("the bash call carried no command");
+        }
+    }
+
+    return call, "";
+}
+
 stream_exchange :: (base: string, key: string, body: string) -> (ok: bool, message: Message, error_message: string) {
     client: Client;
     client.base_url = base;
@@ -169,26 +203,19 @@ stream_exchange :: (base: string, key: string, body: string) -> (ok: bool, messa
     // parse_assistant applies to a whole reply.
     i := 0;
     while i < state.calls.count {
-        if state.names[i] != "bash" {
-            return false, .{}, sprint("the model asked for the tool '%', but the only tool is bash", state.names[i]);
+        if state.names[i] != "bash" && state.names[i] != "ask_user" {
+            return false, .{}, sprint("the model asked for the tool '%', but the only tools are bash and ask_user", state.names[i]);
         }
 
         arguments := builder_to_string(*state.args[i]);
-        parsed, args_error := from_json(Json_Value, arguments);
+
+        call, parse_error := tool_call_from_json(state.names[i], arguments);
         free(arguments);
-
-        if args_error.kind == .NONE {
-            state.calls[i].command = json_text(json_member(*parsed, "command"));
-            state.calls[i].cwd = json_text(json_member(*parsed, "cwd"));
-            state.calls[i].sync = json_flag(json_member(*parsed, "sync"));
-            free_json(*parsed);
+        if parse_error.count > 0 {
+            return false, .{}, parse_error;
         }
 
-        if state.calls[i].command.count == 0 {
-            return false, .{}, copy_string("the bash call carried no command");
-        }
-
-        array_add(*message.tool_calls, state.calls[i]);
+        array_add(*message.tool_calls, call);
         i += 1;
     }
 
@@ -236,23 +263,20 @@ parse_assistant :: (text: string) -> (ok: bool, message: Message, error_message:
             function := json_member(call_value, "function");
             name := json_text(json_member(function, "name"));
 
-            if name != "bash" {
-                return false, .{}, sprint("the model asked for the tool '%', but the only tool is bash", name);
+            if name != "bash" && name != "ask_user" {
+                return false, .{}, sprint("the model asked for the tool '%', but the only tools are bash and ask_user", name);
             }
 
             arguments := json_text(json_member(function, "arguments"));
-            args, args_error := from_json(Json_Value, arguments);
-
-            if args_error.kind == .NONE {
-                call.command = json_text(json_member(*args, "command"));
-                call.cwd = json_text(json_member(*args, "cwd"));
-                call.sync = json_flag(json_member(*args, "sync"));
-                free_json(*args);
+            parsed, parse_error := tool_call_from_json(name, arguments);
+            if parse_error.count > 0 {
+                free(arguments);
+                return false, .{}, parse_error;
             }
+            free(arguments);
 
-            if call.command.count == 0 {
-                return false, .{}, copy_string("the bash call carried no command");
-            }
+            call = parsed;
+            call.id = json_text(json_member(call_value, "id"));
 
             array_add(*result.tool_calls, call);
         }

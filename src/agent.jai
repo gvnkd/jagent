@@ -84,14 +84,23 @@ agent_turns :: (task: string, base: string, key: string, model: string, streamin
             repeats := command_repeats(what);
 
             if repeats >= max_repeats {
+                what_text := it.command;
+                if it.name == "ask_user" what_text = "(ask_user questionnaire)";
                 break_reason = tprint(
                     "you have asked for the same command % times and the result did not change:\n%\ndo not run it again; try something different, or answer with the task summary.",
-                    repeats + 1, it.command);
+                    repeats + 1, what_text);
                 break;
             }
 
-            print("[bash #%] %\n", turn, highlight_bash(it.command, color));
-            output := run_bash(it);
+            // The transcript line names the tool that ran: [bash #N] for a
+            // command, [ask #N] for a questionnaire (whose questions are the
+            // model's document, too long to print - the count stands in).
+            if it.name == "ask_user" {
+                print("[ask #%] questionnaire\n", turn);
+            } else {
+                print("[bash #%] %\n", turn, highlight_bash(it.command, color));
+            }
+            output := run_tool(it);
             if repeats > 0 output = tprint(
                 "note: you have run this exact command % times; the result is the same as before.\n%",
                 repeats + 1, output);

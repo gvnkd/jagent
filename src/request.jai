@@ -1,7 +1,7 @@
 // The conversation, as JSON: the chat-completions request body.
 //
 // Everything here is serialization - turning [..] Message into the document
-// the endpoint expects, and declaring the one tool it may call. Nothing in
+// the endpoint expects, and declaring the tools it may call. Nothing in
 // this file knows about HTTP or about the agent loop; src/chat.jai posts
 // whatever string comes out of build_request.
 
@@ -37,15 +37,23 @@ json_of_message :: (m: Message) -> Json_Value {
             json_set(*call, "type", json_string("function"));
 
             function := json_object();
-            json_set(*function, "name", json_string("bash"));
+            // The call's own tool, or bash for a call that predates the name
+            // field - a history written by an older run replays unchanged.
+            name := it.name;
+            if name.count == 0 name = "bash";
+            json_set(*function, "name", json_string(name));
 
             // The arguments of a function call are themselves a JSON string.
-            // `cwd` goes back only when the model set it, so a history written
-            // by an older run replays unchanged.
+            // Each argument goes back only when the call set it, so a history
+            // written by an older run replays unchanged.
             arguments := json_object();
-            json_set(*arguments, "command", json_string(it.command));
-            if it.cwd.count > 0 json_set(*arguments, "cwd", json_string(it.cwd));
-            if it.sync json_set(*arguments, "sync", json_bool(true));
+            if it.name == "ask_user" {
+                json_set(*arguments, "questions", json_string(it.questions));
+            } else {
+                json_set(*arguments, "command", json_string(it.command));
+                if it.cwd.count > 0 json_set(*arguments, "cwd", json_string(it.cwd));
+                if it.sync json_set(*arguments, "sync", json_bool(true));
+            }
             json_set(*function, "arguments", json_string(to_json(arguments)));
             free_json(*arguments);
 
@@ -100,8 +108,8 @@ json_bool_property :: (description: string) -> Json_Value {
     return property;
 }
 
-// The one tool, as the API's `tools` array: the function schema the model reads
-// before it decides what to call. It is worth more than it looks - the model
+// The tools, as the API's `tools` array: the function schemas the model reads
+// before it decides what to call - bash, and ask_user (src/ask.jai). It is worth more than it looks - the model
 // never sees this program, so this text plus SYSTEM_PROMPT is the whole of what
 // it knows about where its commands run, how big the answers are and what it
 // must not do. `cwd` is filled in at run time (src/config.jai) so the model is
@@ -154,6 +162,38 @@ tools_json :: () -> Json_Value {
     json_set(*function, "parameters", parameters);
     json_set(*bash, "function", function);
     json_push(*tools, bash);
+
+    // The second tool: ask_user, the questionnaire. Its schema is one JSON
+    // string property ("questions") holding a schema inside a schema - pages
+    // of questions - because the tools array has to stay valid for every
+    // endpoint, and the document is where the model puts the real structure.
+    ask := json_object();
+    json_set(*ask, "type", json_string("function"));
+
+    ask_function := json_object();
+    json_set(*ask_function, "name", json_string("ask_user"));
+    ask_description: String_Builder;
+    append(*ask_description, "Asks the user questions on their terminal and returns their answers as one text report. ");
+    append(*ask_description, "Use it when the task is ambiguous and a wrong guess wastes work: ask instead of assuming. ");
+    append(*ask_description, "The questionnaire has multiple pages; every page is a list of questions, and the last page is a summary with a submit button the user presses. ");
+    append(*ask_description, "Question kinds: \"single\" (pick one option), \"multi\" (toggle any options), \"text\" (free text). The user picks options with the number keys, toggles with Space, types text, and walks the pages with the arrow keys and Enter. ");
+    append(*ask_description, "The \"questions\" argument is one JSON string: { \"pages\": [ { \"title\": string, \"questions\": [ { \"prompt\": string, \"kind\": \"single|multi|text\", \"options\": [string], \"default\": int } ] } ] }. ");
+    append(*ask_description, "Keep it short: one to four questions per page, options brief. The tool result is one line per answer; a skipped question comes back as \"no answer\". If the user has no terminal, the report says so - do not ask again, decide yourself and say what you assumed.");
+    json_set(*ask_function, "description", json_string(builder_to_string(*ask_description)));
+
+    ask_parameters := json_object();
+    json_set(*ask_parameters, "type", json_string("object"));
+    ask_properties := json_object();
+    json_set(*ask_properties, "questions", json_string_property(
+        "The questionnaire as one JSON string: pages of questions, each with a prompt, a kind (\"single\", \"multi\" or \"text\"), and for the choice kinds an options array. See the description for the shape."
+    ));
+    json_set(*ask_parameters, "properties", ask_properties);
+    ask_required := json_array();
+    json_push(*ask_required, json_string("questions"));
+    json_set(*ask_parameters, "required", ask_required);
+    json_set(*ask_function, "parameters", ask_parameters);
+    json_set(*ask, "function", ask_function);
+    json_push(*tools, ask);
 
     return tools;
 }

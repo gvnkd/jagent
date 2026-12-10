@@ -17,7 +17,17 @@
 # command has finished, which the "[done]" line's own elapsed time proves.
 # Section 15 guards the sync flag's spelling: the schema declares it a
 # boolean, and the parser also accepts the string "true" a model was taught
-# by an older string-typed schema.
+# by an older string-typed schema. Section 16 exercises the second tool,
+# ask_user: the schema reaches the endpoint, the model's questions document
+# round-trips the wire, and the piped run (no terminal) answers with the
+# "not a terminal" report instead of blocking. Section 17 does what section 16
+# cannot - it gives jagent a pty and walks the questionnaire there, checking
+# every drawn line starts at column 0 (raw mode must keep the driver's NL ->
+# CR+LF mapping, or the page renders as a staircase). Section 18 walks the same
+# questionnaire with up/down and checks the option cursor escapes a multi
+# question at its first and last option (up at the first, down at the last:
+# the neighbouring question, across the page edge too - the old walk wrapped
+# the cursor inside the options and could never leave them).
 #
 # Usage: ./test.sh [path-to-jagent]   (default: ./jagent, or builds a temp one)
 set -eu
@@ -67,17 +77,30 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/jagent-cwd.XXXXXX")"
 MOCK_LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/jagent-mock-logs.XXXXXX")"
 mkdir -p "$MOCK_LOG_DIR"
 
+# One mock, killed without tripping `set -e`: a mock that already exited makes
+# kill fail, and `[ -n ... ] && kill ...` as the last command of the trap would
+# then abort the trap before the cleanup below ever runs (the suite would print
+# "all checks passed" and still exit 1). `|| true` on every line, and the whole
+# body wrapped so the trap always ends 0.
+kill_mock() {
+    [ -n "${1:-}" ] && kill "$1" 2>/dev/null || true
+    return 0
+}
+
 cleanup() {
-    [ -n "${M1:-}" ] && kill "$M1" 2>/dev/null
-    [ -n "${M2:-}" ] && kill "$M2" 2>/dev/null
-    [ -n "${M3:-}" ] && kill "$M3" 2>/dev/null
-    [ -n "${M4:-}" ] && kill "$M4" 2>/dev/null
-    [ -n "${PWD_MOCK:-}" ] && kill "$PWD_MOCK" 2>/dev/null
-    [ -n "${M5:-}" ] && kill "$M5" 2>/dev/null
-    [ -n "${M6:-}" ] && kill "$M6" 2>/dev/null
-    [ -n "${M7:-}" ] && kill "$M7" 2>/dev/null
-    [ -n "${M8:-}" ] && kill "$M8" 2>/dev/null
-    rm -rf "$WORK_DIR" 2>/dev/null
+    kill_mock "${M1:-}"
+    kill_mock "${M2:-}"
+    kill_mock "${M3:-}"
+    kill_mock "${M4:-}"
+    kill_mock "${PWD_MOCK:-}"
+    kill_mock "${M5:-}"
+    kill_mock "${M6:-}"
+    kill_mock "${M7:-}"
+    kill_mock "${M8:-}"
+    kill_mock "${M9:-}"
+    kill_mock "${M10:-}"
+    kill_mock "${M11:-}"
+    rm -rf "$WORK_DIR" 2>/dev/null || true
     return 0
 }
 trap cleanup EXIT
@@ -464,5 +487,335 @@ expect_contains "$out" 'sync-string-result' "the tool result carries the output"
 expect_not_contains "$out" 'async: started with pid' "the call was not started detached"
 expect_contains "$(request_with "$MOCK_LOG_DIR/syncstr.log" '"tools"')" '"sync": {"type": "boolean"' "the schema declares sync as a boolean"
 kill "$M8" 2>/dev/null || true
+
+echo "16/16 the ask_user tool: schema, questions round trip, no-terminal answer"
+PORT_ASK=8911
+JAGENT_MOCK_ASK=1 JAGENT_MOCK_LOG_REQUEST=1 "$PYTHON" mock_server.py "$PORT_ASK" >"$MOCK_LOG_DIR/ask.log" 2>&1 &
+M9=$!
+wait_for_port "$PORT_ASK"
+ASK_BASE="http://127.0.0.1:$PORT_ASK/v1"
+out=$(JAGENT_STREAM=0 JAGENT_API_BASE="$ASK_BASE" "$BIN" "ask me something" 2>/dev/null)
+# The transcript line names the tool that ran.
+expect_contains "$out" '[ask #0] questionnaire' "the ask_user call ran"
+# Piped, there is no terminal to walk: the tool answers right away instead of
+# blocking on input that can never come, and the model is told so.
+expect_contains "$out" 'no answer: the questionnaire could not run' "a piped run answers without a terminal"
+# The schema: both tools are offered, ask_user with its questions property.
+tools="$(request_with "$MOCK_LOG_DIR/ask.log" '"tools"')"
+expect_contains "$tools" '"name": "ask_user"' "the ask_user schema reaches the endpoint"
+expect_contains "$tools" '"questions": {"type": "string"' "the questions argument is a string property"
+# The call round-tripped: the replayed call carries the tool name and the
+# questions document (jagent's compact serializer writes it tight, the mock's
+# log re-serializes with json.dumps - the needle is the name plus the start of
+# the escaped document).
+expect_contains "$(request_with "$MOCK_LOG_DIR/ask.log" 'tool_call_id')" '"name": "ask_user"' "the replayed call carries the tool name"
+expect_contains "$(request_with "$MOCK_LOG_DIR/ask.log" 'tool_call_id')" '{\"questions\":' "the replayed call carries the questions document"
+kill "$M9" 2>/dev/null || true
+
+echo "17/17 the ask_user questionnaire on a real terminal: no staircase"
+# Section 16 can only see the no-terminal fallback: piped, the walk never runs,
+# so the raw-mode terminal code is untested there. This check gives jagent a pty
+# (python's pty.fork - no external tool needed) and walks the questionnaire with
+# real keys, then looks at what the terminal was told to draw.
+#
+# What it guards is output post-processing. Raw mode has to turn off echo, line
+# buffering and signal handling, but *not* OPOST: without it the driver stops
+# mapping NL to CR+LF (ONLCR), and a page written as bare "\n" leaves the cursor
+# wherever the previous line ended, so every line starts further right than the
+# one before it - a staircase. That is exactly what ask_terminal_begin used to
+# do when it cleared c_oflag wholesale; this check fails on it.
+PORT_ASKPTY=8912
+ASKPTY_BASE="http://127.0.0.1:$PORT_ASKPTY/v1"
+
+# The questions this check walks: a choice question and a text one, so the
+# Enter-walks-past-the-default path and the typing path both run. The mock reads
+# JAGENT_MOCK_QUESTIONS from its own environment, so it is set on the mock's
+# launch line, not on jagent's.
+JAGENT_MOCK_ASK=1 JAGENT_MOCK_QUESTIONS='{"pages": [{"title": "Setup", "questions": [
+    {"prompt": "Which shell?", "kind": "single", "options": ["sh", "bash", "fish"], "default": 1},
+    {"prompt": "Anything else?", "kind": "text"}
+]}]}' "$PYTHON" mock_server.py "$PORT_ASKPTY" >"$MOCK_LOG_DIR/askpty.log" 2>&1 &
+M10=$!
+wait_for_port "$PORT_ASKPTY"
+
+# The walk, driven on a pty. Two Enters walk past the single question to the
+# text one, the text is typed, and the last Enter submits from the summary; the
+# harness then answers in prose with the transcript. The driver is bounded in
+# time and kills jagent if it has not exited by then, so a walk that waits for a
+# key that never comes fails the check instead of hanging the suite.
+pty_out="$(
+    JAGENT_API_BASE="$ASKPTY_BASE" JAGENT_STREAM=0 JAGENT_MODEL=mock \
+        "$PYTHON" - "$BIN" <<'PTY_DRIVER'
+import os, pty, select, signal, sys, time
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], [sys.argv[1], "ask me something"])
+
+screen = b""
+
+def drain(seconds):
+    """Read whatever the terminal is given for `seconds`, then return."""
+    global screen
+    end = time.time() + seconds
+    while time.time() < end:
+        readable, _, _ = select.select([fd], [], [], 0.1)
+        if not readable:
+            continue
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            return
+        if not chunk:
+            return
+        screen += chunk
+
+def send(key):
+    os.write(fd, key)
+    drain(1.0)
+
+drain(3.0)              # the questionnaire's first page
+send(b"\r")            # Enter: past the single question to the text one
+send(b"note the thing") # type the answer into the text question
+send(b"\r")            # Enter: the text question is the last, so to the summary
+send(b"\r")            # Enter on the summary: submit
+drain(3.0)              # the harness's closing answer
+
+# Bounded: if jagent is still alive, the walk never finished - kill it so the
+# check fails on its output rather than hanging the suite.
+deadline = time.time() + 5
+while time.time() < deadline:
+    done, status = os.waitpid(pid, os.WNOHANG)
+    if done:
+        break
+    drain(0.2)
+else:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+
+os.close(fd)
+sys.stdout.buffer.write(screen)
+PTY_DRIVER
+)"
+
+# The staircase check, on the byte stream rather than the rendered screen: with
+# OPOST on, the terminal driver turns every bare "\n" the harness writes into a
+# "\r\n" pair, so each drawn line ends CR+LF and the next starts at column 0.
+# With OPOST cleared the driver sends a bare "\n" - the cursor stays where the
+# line ended and every following line starts further right. So a page that ends
+# its lines with bare newlines is the staircase bug, and one that ends them with
+# CR+LF is not. (A literal-space check cannot see this: the indentation is a
+# cursor position, not bytes on the wire.)
+python_check="$MOCK_LOG_DIR/staircase.py"
+cat >"$python_check" <<'STAIR'
+import sys
+
+data = open(sys.argv[1], "rb").read()
+crlf = data.count(b"\r\n")
+lf = data.count(b"\n")
+bare = lf - crlf
+# The questionnaire draws many lines per page; a healthy run has them all
+# CR+LF. A handful of bare newlines means the driver is not returning the
+# cursor, which is what renders the page as a staircase.
+if bare > 2:
+    print("FAIL: %d of %d newlines were bare (no CR): the driver is not "
+          "returning the cursor, the page renders as a staircase" % (bare, lf))
+    sys.exit(1)
+print("ok: %d lines, all CR+LF" % crlf)
+STAIR
+
+# The captured stream is written to a file rather than fed through a here-doc:
+# the driver's output is binary-ish (ANSI escapes) and a shell here-doc would
+# mangle it - and $pty_out in a command substitution would strip its trailing
+# newlines, which is exactly what this check counts.
+pty_file="$MOCK_LOG_DIR/askpty-stream.bin"
+printf '%s' "$pty_out" >"$pty_file"
+if ! "$PYTHON" "$python_check" "$pty_file"; then
+    fail "the questionnaire's newlines did not come back as CR+LF (raw mode cleared OPOST)"
+fi
+
+# The answers came back: the typed text was collected and submitted.
+expect_contains "$pty_out" 'the user answered:' "the submitted answers reached the model"
+expect_contains "$pty_out" 'Anything else? (text): note the thing' "the typed answer came back"
+# And the walk really ran on a terminal: pages were drawn, then the summary.
+expect_contains "$pty_out" 'Which shell?' "the questionnaire was drawn"
+expect_contains "$pty_out" '[ Submit ]' "the summary page was drawn"
+kill "$M10" 2>/dev/null || true
+
+echo "18/18 the ask_user option cursor escapes a multi question at its ends"
+# A multi question's option list used to wrap inside itself: up at the first
+# option wrapped to the last and down at the last wrapped to the first, so up
+# and down could never reach the question above or below - the only way out of
+# a multi question was Enter. The fix: up at the first option moves to the
+# previous question (landing on its last option), down at the last option to
+# the next question (its first option), across the page edge too. This check
+# walks a two-page questionnaire on a pty - a single, a multi, then a text
+# question - and compares every drawn frame (one per redraw; every draw starts
+# with the clear+home the driver splits on) against what the walk should have
+# landed on: the marked question and the option under the cursor.
+PORT_ASKESC=8913
+ASKESC_BASE="http://127.0.0.1:$PORT_ASKESC/v1"
+
+# The questions this check walks: page 1 a single and a multi, page 2 a text
+# question, so the down-escape crosses the page edge and the up-escape stays
+# inside the page. The mock reads JAGENT_MOCK_QUESTIONS from its own
+# environment, so it is set on the mock's launch line, not on jagent's.
+JAGENT_MOCK_ASK=1 JAGENT_MOCK_QUESTIONS='{"pages": [
+    {"title": "First", "questions": [
+        {"prompt": "Alpha?", "kind": "single", "options": ["a1", "a2"]},
+        {"prompt": "Beta?", "kind": "multi", "options": ["b1", "b2", "b3"]}
+    ]},
+    {"title": "Second", "questions": [
+        {"prompt": "Gamma?", "kind": "text"}
+    ]}
+]}' "$PYTHON" mock_server.py "$PORT_ASKESC" >"$MOCK_LOG_DIR/askesc.log" 2>&1 &
+M11=$!
+wait_for_port "$PORT_ASKESC"
+
+# The walk, driven on a pty. Bounded in time like section 17's: if jagent is
+# still alive after the keys ran out, it is killed so the check fails on its
+# output rather than hanging the suite.
+esc_out="$(
+    JAGENT_API_BASE="$ASKESC_BASE" JAGENT_STREAM=0 JAGENT_MODEL=mock \
+        "$PYTHON" - "$BIN" <<'PTY_DRIVER'
+import os, pty, select, signal, sys, time
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], [sys.argv[1], "ask me something"])
+
+screen = b""
+
+def drain(seconds):
+    """Read whatever the terminal is given for `seconds`, then return."""
+    global screen
+    end = time.time() + seconds
+    while time.time() < end:
+        readable, _, _ = select.select([fd], [], [], 0.1)
+        if not readable:
+            continue
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            return
+        if not chunk:
+            return
+        screen += chunk
+
+def send(key):
+    os.write(fd, key)
+    drain(1.0)
+
+UP = b"\x1b[A"
+DOWN = b"\x1b[B"
+LEFT = b"\x1b[D"
+ENTER = b"\r"
+
+drain(3.0)
+send(DOWN)             # into the multi question, cursor on its first option
+send(DOWN)             # second option
+send(DOWN)             # last option
+send(DOWN)             # past the last: the next question, on the next page
+send(UP)               # the text question is the only one on its page: stays
+send(LEFT)             # back to the first page, first question
+send(DOWN)             # into the multi question again
+send(UP)               # at the first option: the previous question
+send(DOWN)             # back into the multi question
+send(ENTER)            # the multi is the last question: the next page
+send(ENTER)            # the text question is the last: the summary
+send(ENTER)            # submit
+drain(3.0)
+
+# Bounded: if jagent is still alive, the walk never finished - kill it so the
+# check fails on its output rather than hanging the suite.
+deadline = time.time() + 5
+while time.time() < deadline:
+    done, status = os.waitpid(pid, os.WNOHANG)
+    if done:
+        break
+    drain(0.2)
+else:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+
+os.close(fd)
+sys.stdout.buffer.write(screen)
+PTY_DRIVER
+)"
+
+# The captured stream is written to a file rather than fed through a here-doc,
+# like section 17's: the driver's output is binary-ish (ANSI escapes) and a
+# shell here-doc would mangle it.
+esc_file="$MOCK_LOG_DIR/askesc-stream.bin"
+printf '%s' "$esc_out" >"$esc_file"
+
+esc_check="$MOCK_LOG_DIR/askesc_frames.py"
+cat >"$esc_check" <<'FRAMES'
+import re, sys
+
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+def describe(frame):
+    """One drawn frame: its page title, the marked question, the option under
+    the cursor, and whether it is the summary page."""
+    text = ANSI.sub("", frame.decode("utf-8", "replace"))
+    title = current = cursor = None
+    kind = "PAGE"
+    for line in text.split("\r\n"):
+        line = line.rstrip("\r")
+        if title is None and re.match(r"^.+ \(\d+/\d+\)$", line):
+            title = line
+        if line.startswith("> "):
+            current = re.sub(r"^\d+ ", "", line[2:].strip())
+        if line.startswith("    > "):
+            cursor = re.sub(r"^\d+ \[[ x]\] ", "", line[6:].strip())
+    if "[ Submit ]" in text:
+        kind = "SUMMARY"
+    return (title, current, cursor, kind)
+
+data = open(sys.argv[1], "rb").read()
+frames = [describe(f) for f in data.split(b"\x1b[2J\x1b[H")[1:]]
+
+# What the walk above should have drawn, frame by frame. Frames 4 and 8 are
+# the ones the old walk never reached: down at the last option used to wrap
+# back to the first, up at the first used to wrap to the last, and the
+# questionnaire could only be left with Enter.
+expect = [
+    ("First (1/2)", "Alpha?", None, "PAGE"),
+    ("First (1/2)", "Beta?", "b1", "PAGE"),
+    ("First (1/2)", "Beta?", "b2", "PAGE"),
+    ("First (1/2)", "Beta?", "b3", "PAGE"),
+    ("Second (2/2)", "Gamma?", None, "PAGE"),   # down past the last option
+    ("Second (2/2)", "Gamma?", None, "PAGE"),   # up: one question on the page
+    ("First (1/2)", "Alpha?", None, "PAGE"),    # left: back to the first page
+    ("First (1/2)", "Beta?", "b1", "PAGE"),
+    ("First (1/2)", "Alpha?", None, "PAGE"),    # up at the first option
+    ("First (1/2)", "Beta?", "b1", "PAGE"),
+    ("Second (2/2)", "Gamma?", None, "PAGE"),   # enter: last question, next page
+    (None, None, None, "SUMMARY"),              # enter: the summary
+]
+
+ok = True
+if len(frames) != len(expect):
+    print("FAIL: %d frames drawn, expected %d" % (len(frames), len(expect)))
+    ok = False
+for i, want in enumerate(expect):
+    if i >= len(frames):
+        break
+    if frames[i] != want:
+        print("FAIL: frame %d: expected %r, got %r" % (i, want, frames[i]))
+        ok = False
+if not ok:
+    for i, f in enumerate(frames):
+        print("  frame %d: %r" % (i, f))
+    sys.exit(1)
+print("ok: %d frames, the option cursor escapes at both ends" % len(frames))
+FRAMES
+
+if ! "$PYTHON" "$esc_check" "$esc_file"; then
+    fail "up/down did not leave the multi question's option list at its ends"
+fi
+expect_contains "$esc_out" 'the user answered:' "the submitted answers reached the model"
+kill "$M11" 2>/dev/null || true
 
 echo "all checks passed"

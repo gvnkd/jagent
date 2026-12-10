@@ -12,3 +12,6 @@ core.*
 
 # Agent workspace (wiki, skills) - local only, never committed.
 .agent/
+
+# A stale local build used during development - not the tracked binary.
+/ja

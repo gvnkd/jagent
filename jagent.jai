@@ -1,8 +1,8 @@
 /*
     jagent - a minimal agent harness in Jai.
 
-    One model, one tool: bash. The model gets a task, may call the bash tool
-    any number of times, and answers when it is done. It speaks the OpenAI
+    One model, two tools: bash and ask_user. The model gets a task, may call
+    either tool any number of times, and answers when it is done. It speaks the OpenAI
     chat-completions protocol, so any compatible endpoint works (OpenAI,
     OpenRouter, Ollama, vLLM, LM Studio, ...).
 
@@ -70,7 +70,8 @@
         src/highlight.jai      highlight_bash (the entry point)
         src/highlight_ast.jai  bash lexer, parser, tree colorer
         src/highlight_flat.jai the flat-scan fallback colorer
-        src/tool.jai           run_bash: the one tool (sync and async)
+        src/tool.jai           run_tool: the dispatch; run_bash: the bash tool (sync and async)
+        src/ask.jai            run_ask: the ask_user tool - the terminal questionnaire
         src/pending.jai        watching async commands; the "it is done" notices
         src/loop.jai           repeat detection
         src/request.jai        messages + tools -> request JSON
@@ -95,6 +96,7 @@
 #load "src/highlight_ast.jai";
 #load "src/highlight.jai";
 #load "src/tool.jai";
+#load "src/ask.jai";
 #load "src/pending.jai";
 #load "src/loop.jai";
 #load "src/request.jai";

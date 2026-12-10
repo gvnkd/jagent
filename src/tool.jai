@@ -1,4 +1,4 @@
-// The one tool: bash.
+// The bash tool - and the dispatch.
 //
 // Runs a command through `/bin/sh -c` under a timeout and turns whatever came
 // back - exit status, stdout, stderr - into the single string the model reads
@@ -52,6 +52,15 @@ run_in :: (call: Tool_Call) -> string {
 run_bash :: (call: Tool_Call) -> string {
     if call.sync return run_bash_sync(call);
     return run_bash_async(call);
+}
+
+// Which tool a call names, run. The dispatch is by name alone: bash is the
+// default, so a call that predates the name field (an empty one, replayed
+// from an older history) still runs its command. ask_user lives in
+// src/ask.jai; everything below this line is bash.
+run_tool :: (call: Tool_Call) -> string {
+    if call.name == "ask_user" return run_ask(call);
+    return run_bash(call);
 }
 
 // The synchronous path, the opt-in one ("sync": true): run to the end under

@@ -29,6 +29,14 @@ parsing and tool loop end to end.
     JAGENT_MOCK_LOG_REQUEST=1 logs every request body, which is how the tests
     check what the model was actually sent (reasoning_effort, max_tokens, the
     tool schema, the cwd argument, ...).
+
+    JAGENT_MOCK_ASK="1" makes the first turn ask the ask_user tool instead of
+    bash, with JAGENT_MOCK_QUESTIONS as its questions document (a default
+    questionnaire when that is not set). The tool result it gets back is
+    whatever jagent's ask_user produced - on a terminal, the user's answers;
+    piped, the "not a terminal" report - and the next turn answers in prose
+    quoting it. JAGENT_MOCK_LOG_REQUEST=1 shows the questions document the
+    mock asked with, and the tool result it was given.
 """
 import json
 import os
@@ -64,9 +72,40 @@ SYNC = os.environ.get("JAGENT_MOCK_SYNC", "")
 # property a string. The harness must read that spelling as set; the tests
 # exercise the lenient parse.
 SYNC_STRING = os.environ.get("JAGENT_MOCK_SYNC_STRING", "")
+# JAGENT_MOCK_ASK="1" makes the first turn ask the ask_user tool instead of
+# bash: the questionnaire round trip - schema, questions document, tool result
+# - exercised end to end. The questions themselves come from
+# JAGENT_MOCK_QUESTIONS (a JSON document; a default questionnaire when unset).
+ASK = os.environ.get("JAGENT_MOCK_ASK", "")
+DEFAULT_QUESTIONS = {
+    "pages": [
+        {
+            "title": "Setup",
+            "questions": [
+                {"prompt": "Which shell?", "kind": "single", "options": ["sh", "bash", "fish"], "default": 1},
+                {"prompt": "Which tools do you use?", "kind": "multi", "options": ["git", "make", "nix"]},
+            ],
+        },
+        {
+            "title": "Details",
+            "questions": [
+                {"prompt": "Anything else?", "kind": "text"},
+            ],
+        },
+    ]
+}
+try:
+    QUESTIONS = json.loads(os.environ.get("JAGENT_MOCK_QUESTIONS", "")) if os.environ.get("JAGENT_MOCK_QUESTIONS") else DEFAULT_QUESTIONS
+except ValueError:
+    print("mock: JAGENT_MOCK_QUESTIONS is not valid JSON; using the default", file=sys.stderr, flush=True)
+    QUESTIONS = DEFAULT_QUESTIONS
+
 # One line at startup naming what this mock will ask for, so a log of a run says
 # which environment the mock was started with.
-print("mock: asking for %r in %r" % (COMMAND, CWD or "the default directory"), file=sys.stderr, flush=True)
+if ASK:
+    print("mock: asking ask_user with %d pages" % len(QUESTIONS.get("pages", [])), file=sys.stderr, flush=True)
+else:
+    print("mock: asking for %r in %r" % (COMMAND, CWD or "the default directory"), file=sys.stderr, flush=True)
 
 
 def arguments_for(command):
@@ -120,6 +159,23 @@ class Handler(BaseHTTPRequestHandler):
                 "role": "assistant",
                 "content": "Tool result was: " + next(m.get("content", "") for m in messages if m.get("role") == "tool"),
             }
+        elif ASK:
+            message = {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_%d" % turns,
+                        "type": "function",
+                        "function": {
+                            "name": "ask_user",
+                            # The questions document is a JSON string inside the
+                            # call's arguments, exactly like a real model sends it.
+                            "arguments": json.dumps({"questions": json.dumps(QUESTIONS)}),
+                        },
+                    }
+                ],
+            }
         else:
             message = {
                 "role": "assistant",
@@ -152,7 +208,11 @@ class Handler(BaseHTTPRequestHandler):
         # The same answer as send_json, cut into SSE deltas: the tool call's
         # arguments arrive in two fragments a real client must reassemble.
         if message.get("tool_calls"):
-            arguments = message["tool_calls"][0]["function"]["arguments"]
+            call = message["tool_calls"][0]
+            arguments = call["function"]["arguments"]
+            # The function name rides the first delta, as a real endpoint sends
+            # it - the client reassembles calls from these fragments.
+            name = call["function"]["name"]
             cut = len(arguments) // 2
             deltas = [
                 (
@@ -163,14 +223,14 @@ class Handler(BaseHTTPRequestHandler):
                                 "index": 0,
                                 "id": call_id(message, turns),
                                 "type": "function",
-                                "function": {"name": "bash", "arguments": ""},
+                                "function": {"name": name, "arguments": ""},
                             }
                         ],
                     },
                     None,
                 ),
-                ({"tool_calls": [{"index": 0, "function": {"arguments": arguments[:cut]}}]}, None),
-                ({"tool_calls": [{"index": 0, "function": {"arguments": arguments[cut:]}}]}, "tool_calls"),
+                ({"tool_calls": [{"index": 0, "function": {"name": name, "arguments": arguments[:cut]}}]}, None),
+                ({"tool_calls": [{"index": 0, "function": {"name": name, "arguments": arguments[cut:]}}]}, "tool_calls"),
             ]
         else:
             content = message["content"]
