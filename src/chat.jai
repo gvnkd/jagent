@@ -268,6 +268,23 @@ parse_assistant :: (text: string) -> (ok: bool, message: Message, error_message:
     result.role = "assistant";
     result.content = json_text(json_member(message, "content"));
 
+    // Non-streaming reasoning replies carry the thinking in `reasoning_content`
+    // (DeepSeek/Kimi) or `reasoning` (vLLM/OpenRouter). Print it dimmed like the
+    // streaming path; it is never stored in result.content or replayed back.
+    reasoning := json_text(json_member(message, "reasoning_content"));
+    if reasoning.count == 0 {
+        free(reasoning);
+        reasoning = json_text(json_member(message, "reasoning"));
+    }
+    if reasoning.count > 0 {
+        color := stdout_is_tty();
+        if color print(ANSI_THINKING);
+        print("%", reasoning);
+        if color print(ANSI_RESET);
+        print("\n");
+    }
+    free(reasoning);
+
     calls := json_member(message, "tool_calls");
 
     if calls != null && calls.kind == .ARRAY {

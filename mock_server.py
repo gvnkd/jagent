@@ -46,6 +46,10 @@ parsing and tool loop end to end.
     piped, the "not a terminal" report - and the next turn answers in prose
     quoting it. JAGENT_MOCK_LOG_REQUEST=1 shows the questions document the
     mock asked with, and the tool result it was given.
+
+    JAGENT_MOCK_REASONING="some text" attaches that text as the assistant
+    message's `reasoning` field on prose replies (and as a leading `reasoning`
+    SSE delta when streaming), the way vLLM/OpenRouter report reasoning.
 """
 import json
 import os
@@ -96,6 +100,9 @@ NO_TITLE = os.environ.get("JAGENT_MOCK_NO_TITLE", "")
 # - exercised end to end. The questions themselves come from
 # JAGENT_MOCK_QUESTIONS (a JSON document; a default questionnaire when unset).
 ASK = os.environ.get("JAGENT_MOCK_ASK", "")
+# JAGENT_MOCK_REASONING attaches a `reasoning` field to prose replies, in the
+# spelling vLLM/OpenRouter use (jagent must display it and never replay it).
+REASONING = os.environ.get("JAGENT_MOCK_REASONING", "")
 DEFAULT_QUESTIONS = {
     "pages": [
         {
@@ -261,6 +268,9 @@ class Handler(BaseHTTPRequestHandler):
                 ],
             }
 
+        if REASONING and not message.get("tool_calls"):
+            message["reasoning"] = REASONING
+
         if request.get("stream"):
             self.send_stream(message, turns)
         else:
@@ -327,6 +337,8 @@ class Handler(BaseHTTPRequestHandler):
             parts = [content[i : i + cut] for i in range(0, len(content), cut)]
             deltas = [({"content": part}, None) for part in parts]
             deltas[-1] = (deltas[-1][0], "stop")
+            if message.get("reasoning"):
+                deltas.insert(0, ({"reasoning": message["reasoning"]}, None))
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")

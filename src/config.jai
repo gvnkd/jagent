@@ -12,7 +12,7 @@ BASH_TIMEOUT_MS :: 30_000;  // default per-command timeout, ms (JAGENT_TIMEOUT_M
 MAX_OUTPUT :: 16_000;       // bytes of command output handed back to the model
 MAX_REPEATS :: 3;           // identical commands in a row allowed before repeats are refused
 MAX_TOKENS :: 65_536;       // output token budget sent to the API (0 omits max_tokens)
-THINKING :: "off";          // reasoning effort sent as "reasoning_effort" ("off" omits it)
+THINKING :: "none";         // reasoning effort sent as "reasoning_effort" ("none" disables reasoning; "omit" sends nothing)
 PENDING_NOTIFICATION_LINES :: 4; // async-command notifications kept per turn (JAGENT_PENDING_LINES overrides)
 
 // Runtime-configurable knobs. main parses JAGENT_MAX_TURNS / JAGENT_TIMEOUT_MS

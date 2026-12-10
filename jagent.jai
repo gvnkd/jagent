@@ -14,6 +14,7 @@
 
     Usage:
         jagent "your task here"
+        jagent                  (on a terminal: reads the task from a prompt)
 
     The task is the whole command line: every argument after the program name
     is joined with a space and sent as the one user prompt, so both
@@ -21,6 +22,13 @@
     and
         jagent fix the failing tests
     ask the same thing.
+
+    Started without arguments on a terminal, jagent opens an interactive
+    prompt (src/prompt_line.jai) instead of the usage menu: a multi-line,
+    paste-friendly editor for long prompts - arrow keys move, ctrl+arrows jump
+    over words, enter (or ctrl+d) submits, and shift+enter (or alt+enter,
+    ctrl+j) inserts a newline. See the file's header for what shift+enter can
+    and cannot mean on a given terminal.
 
     Environment:
         JAGENT_API_BASE   API base URL   (default https://api.openai.com/v1)
@@ -32,8 +40,9 @@
         JAGENT_TIMEOUT_MS per-command timeout in ms (default 30000)
         JAGENT_MAX_REPEATS  how many times in a row the same command may run
                          before further repeats are refused (default 3)
-        JAGENT_THINKING   thinking effort: off (default), low, high, xhigh;
-                         sent to the API as "reasoning_effort"
+        JAGENT_THINKING   reasoning effort: none (default), minimal, low,
+                         medium, high, xhigh, default; "off" aliases "none",
+                         "omit" sends no "reasoning_effort" at all
         JAGENT_MAX_TOKENS output token budget sent as "max_tokens"
                          (default 65536; "0" omits the limit)
         JAGENT_CWD        directory the bash tool runs its commands in
@@ -64,7 +73,9 @@
         src/settings.jai       reading JAGENT_* into those knobs
         src/types.jai          Tool_Call, Message
         src/prompt.jai         SYSTEM_PROMPT
-        src/cli.jai            usage text, command line -> task
+        src/cli.jai            usage text, command line -> task, the tty check
+        src/prompt_line.jai    interactive prompt: reading the task when jagent
+                              starts without arguments (raw mode, key walk)
         src/tty.jai            stdout_is_tty
         src/ansi.jai           the ANSI style constants
         src/highlight.jai      highlight_bash (the entry point)
@@ -90,6 +101,7 @@
 #load "src/prompt.jai";
 #load "src/settings.jai";
 #load "src/cli.jai";
+#load "src/prompt_line.jai";
 #load "src/tty.jai";
 #load "src/ansi.jai";
 #load "src/highlight_flat.jai";
@@ -107,6 +119,19 @@
 // --- main -------------------------------------------------------------------
 
 main :: () {
+    // No arguments on a terminal: read the task from the interactive prompt
+    // instead of printing the usage menu.
+    if prompt_available() {
+        result := prompt_run();
+        if !result.submitted || result.task.count == 0 return;
+
+        api := read_endpoint();
+        read_knobs();
+        color := stdout_is_tty();
+        agent_turns(result.task, api.base, api.key, api.model, api.streaming, color);
+        return;
+    }
+
     if print_usage() return;
 
     api := read_endpoint();
@@ -127,3 +152,4 @@ Posix :: #import "POSIX";
 #import "Extensions/Http";
 Io :: #import "Extensions/Io";
 #import "Extensions/Environment";
+Utf8 :: #import "Extensions/Utf8";

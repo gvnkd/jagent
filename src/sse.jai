@@ -77,17 +77,25 @@ handle_sse_line :: (state: *Stream_State, line: string) {
         print("%", piece);
         state.last_print = .ANSWER;
     }
+    free(piece);
 
-    // Reasoning models (Kimi, DeepSeek, ...) stream their thinking separately:
-    // show it dimmed, on its own line. Display only; it is not part of the
-    // answer stored in the conversation.
+    // Reasoning models stream their thinking separately - DeepSeek/Kimi as
+    // `reasoning_content`, vLLM/OpenRouter as `reasoning` (some endpoints send
+    // both with the same text, so prefer reasoning_content and only fall back
+    // to reasoning when the first is empty). Display only; it is not part of
+    // the answer stored in the conversation.
     thinking := json_text(json_member(delta, "reasoning_content"));
+    if thinking.count == 0 {
+        free(thinking);
+        thinking = json_text(json_member(delta, "reasoning"));
+    }
     if thinking.count > 0 {
         if state.last_print == .ANSWER print("\n");
         if state.color && state.last_print != .THINKING print(ANSI_THINKING);
         print("%", thinking);
         state.last_print = .THINKING;
     }
+    free(thinking);
 
     deltas := json_member(delta, "tool_calls");
     if deltas == null || deltas.kind != .ARRAY return;

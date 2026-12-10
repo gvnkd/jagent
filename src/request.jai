@@ -223,17 +223,20 @@ tools_json :: () -> Json_Value {
 }
 
 // Validates the JAGENT_THINKING value against the supported efforts. A model
-// variant selects its reasoning effort with a body override ({"reasoning_effort":
-// "high", ...}); jagent has one effort knob instead of a variant table, and
-// "off" means the parameter is not sent at all, which keeps endpoints that
-// reject unknown parameters working.
+// selects its reasoning effort with a body field ({"reasoning_effort": "low", ...}).
+// "none" (the default) explicitly turns reasoning off - omitting the field would
+// leave reasoning ON by default on reasoning models. "off" is kept as an alias
+// for "none"; "omit" sends no reasoning_effort at all for endpoints that reject
+// unknown parameters.
 thinking_effort :: (value: string) -> string {
-    if value.count == 0 return "off";  // unset: send nothing, do not warn
-    if value == "off" || value == "low" || value == "high" || value == "xhigh" || value == "minimal" {
+    if value.count == 0 return THINKING;
+    if value == "off" return "none";
+    if value == "none" || value == "minimal" || value == "low" || value == "medium" ||
+       value == "high" || value == "xhigh" || value == "default" || value == "omit" {
         return value;
     }
-    print("warning: JAGENT_THINKING=\"%\" is not a known effort (off, low, high, xhigh); using off\n", value);
-    return "off";
+    print("warning: JAGENT_THINKING=\"%\" is not a known effort (none, minimal, low, medium, high, xhigh, default, omit); using %\n", value, THINKING);
+    return THINKING;
 }
 
 build_request :: (model: string, messages: [] Message, stream: bool) -> string {
@@ -248,9 +251,9 @@ build_request :: (model: string, messages: [] Message, stream: bool) -> string {
     json_set(*request, "tool_choice", json_string("auto"));
     if stream json_set(*request, "stream", json_bool(true));
 
-    // The thinking effort, as the reasoning models take it. "off" (the
-    // default) leaves the parameter out entirely.
-    if thinking != "off" json_set(*request, "reasoning_effort", json_string(thinking));
+    // The reasoning effort: "none" (the default) disables thinking on reasoning
+    // models; "omit" leaves the parameter out entirely.
+    if thinking != "omit" json_set(*request, "reasoning_effort", json_string(thinking));
 
     // The output token budget: a reasoning model can think for tens of
     // thousands of tokens before it answers, so the default is the maximum
