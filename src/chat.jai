@@ -180,6 +180,7 @@ stream_exchange :: (base: string, key: string, body: string) -> (ok: bool, messa
         if args_error.kind == .NONE {
             state.calls[i].command = json_text(json_member(*parsed, "command"));
             state.calls[i].cwd = json_text(json_member(*parsed, "cwd"));
+            state.calls[i].sync = json_flag(json_member(*parsed, "sync"));
             free_json(*parsed);
         }
 
@@ -245,6 +246,7 @@ parse_assistant :: (text: string) -> (ok: bool, message: Message, error_message:
             if args_error.kind == .NONE {
                 call.command = json_text(json_member(*args, "command"));
                 call.cwd = json_text(json_member(*args, "cwd"));
+                call.sync = json_flag(json_member(*args, "sync"));
                 free_json(*args);
             }
 

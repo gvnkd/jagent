@@ -45,6 +45,7 @@ json_of_message :: (m: Message) -> Json_Value {
             arguments := json_object();
             json_set(*arguments, "command", json_string(it.command));
             if it.cwd.count > 0 json_set(*arguments, "cwd", json_string(it.cwd));
+            if it.sync json_set(*arguments, "sync", json_bool(true));
             json_set(*function, "arguments", json_string(to_json(arguments)));
             free_json(*arguments);
 
@@ -62,6 +63,13 @@ json_of_message :: (m: Message) -> Json_Value {
     }
 
     return value;
+}
+
+// The JSON boolean of a value, or false for anything else (including "absent").
+json_flag :: (value: *Json_Value) -> bool {
+    if value == null return false;
+    flag, ok := json_as_bool(value);
+    return ok && flag;
 }
 
 // One string property of the tool's argument object, as the API wants it: a
@@ -99,8 +107,9 @@ tools_json :: () -> Json_Value {
     append(*description, "Runs one command through /bin/sh -c and returns its exit code, stdout and stderr as one text report. ");
     append(*description, tprint("The command starts in the working directory %; relative paths are resolved against it.", cwd));
     append(*description, " Every call is a fresh shell: cd, exported variables and background jobs do not carry over to the next call, so send one command or one pipeline per call and give absolute paths when in doubt. ");
-    append(*description, tprint("stdin is closed, a command that reads it sees end of file; output is cut to the last % bytes; each command is killed after % ms.", MAX_OUTPUT, bash_timeout_ms));
-    append(*description, " Nothing is sandboxed - the command runs with your own user's rights. ");
+    append(*description, "By default a call is asynchronous: it starts the command in the background and returns at once - the tool result only says it started, there is no timeout, and when the command finishes the harness prints a notification at the start of the next turn; the output is in /tmp/jagent-async-<pid>-<n>.log. ");
+    append(*description, tprint("Set \"sync\": true to run the command to the end inside the call instead: stdin is closed, a command that reads it sees end of file; output is cut to the last % bytes; the command is killed after % ms.", MAX_OUTPUT, bash_timeout_ms));
+    append(*description, " Nothing is sandboxed - the commands run with your own user's rights. ");
     append(*description, "Ask for the same command again only if the machine changed since last time: an identical call is reported back, and repeating it stops the run.");
     json_set(*function, "description", json_string(builder_to_string(*description)));
 
@@ -113,6 +122,9 @@ tools_json :: () -> Json_Value {
     ));
     json_set(*properties, "cwd", json_string_property(
         "Optional: the directory this one command runs in, instead of the working directory named in the description above. Absolute path; the command does not run at all if the directory does not exist."
+    ));
+    json_set(*properties, "sync", json_string_property(
+        "Optional: true runs the command to the end inside this call and returns its exit code, stdout and stderr as one report. Use it only when the result is needed right now. The default is asynchronous: the command starts in the background and returns at once - the tool result only says it started, there is no timeout, and when it finishes the harness prints a notification at the start of the agent's next turn (that line is the only 'it is done' signal); the output is in /tmp/jagent-async-<pid>-<n>.log."
     ));
     // Only `command` is required: `cwd` is the optional override, and a schema
     // that lists it as required makes every call carry a directory.

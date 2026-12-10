@@ -39,6 +39,7 @@ read_knobs :: () {
     max_turns = env_positive_int("JAGENT_MAX_TURNS", MAX_TURNS);
     bash_timeout_ms = env_positive_int("JAGENT_TIMEOUT_MS", BASH_TIMEOUT_MS);
     max_repeats = env_positive_int("JAGENT_MAX_REPEATS", MAX_REPEATS);
+    pending_notification_lines = env_positive_int("JAGENT_PENDING_LINES", PENDING_NOTIFICATION_LINES);
 
     // The output budget: like the other knobs it wants a positive integer,
     // but 0 is meaningful here - "do not send max_tokens at all".

@@ -9,6 +9,7 @@ Tool_Call :: struct {
     id: string;      // the call's id, echoed back in the tool result
     command: string; // the bash command to run
     cwd: string;     // the directory this one command runs in; "" means the default
+    sync: bool;      // true: run to the end inside this call; the default is async (detached)
 }
 
 // One turn of the conversation. An assistant turn may carry tool calls; a

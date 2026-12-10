@@ -24,6 +24,17 @@ agent_turns :: (task: string, base: string, key: string, model: string, streamin
     array_add(*messages, Message.{ role = "user", content = task });
 
     for turn: 0..max_turns - 1 {
+        // Async commands that finished since the last turn are reported before
+        // the request is built, so the notification is in the history the model
+        // is asked on - no extra round trip to learn "it is done". The most
+        // recent lines are kept when there are more than the knob allows.
+        notice := drain_pending();
+        if notice.count > 0 {
+            print("%", notice);
+            append_pending_notice(*messages, notice);
+            free(notice);
+        }
+
         body := build_request(model, messages, streaming);
 
         assistant: Message;
@@ -46,6 +57,7 @@ agent_turns :: (task: string, base: string, key: string, model: string, streamin
         if error_message.count > 0 {
             print("%\n", error_message);
             free(error_message);
+            notify_all();
             return;
         }
 
@@ -53,6 +65,7 @@ agent_turns :: (task: string, base: string, key: string, model: string, streamin
             // In streaming mode the answer is already on screen, ended by a
             // newline inside chat_completion_stream.
             if !streaming print("%\n", assistant.content);
+            notify_all();
             return;
         }
 
@@ -117,9 +130,62 @@ agent_turns :: (task: string, base: string, key: string, model: string, streamin
             print("[loop] %\n", break_reason);
             // Not freed: tprint hands back temporary memory, which the temp
             // allocator collects on its own.
+            notify_all();
             return;
         }
     }
 
     print("stopped after % turns without a final answer\n", max_turns);
+    notify_all();
+}
+
+// Stores an async-notification batch as a user message. It is appended to the
+// conversation (not spliced under the last assistant turn) because the API
+// requires every tool_call to be answered by the tool turn that follows it;
+// the lines name the pid, so the model can still match a notification to the
+// call that started the command. Only the most recent `pending_notification_lines`
+// lines are kept, so a burst of finishes cannot flood the history; the same
+// cap is visible on screen, where print_pending_notification keeps the last
+// lines too.
+append_pending_notice :: (messages: *[..] Message, notice: string) {
+    keep := pending_notification_lines;
+    if keep <= 0 keep = 1;
+    // The batch arrives as one notification per command; a notification's
+    // output tail can hold newlines of its own, so split on the line the
+    // notifications themselves begin with, and count those.
+    lines := split(notice, "\n[done]");
+
+    first := 0;
+    total := 0;
+    for lines if it.count > 0 total += 1;
+    if total > keep {
+        dropped := total - keep;
+        for lines {
+            if it.count == 0 continue;
+            if dropped > 0 {
+                dropped -= 1;
+                continue;
+            }
+            first = it_index;
+            break;
+        }
+    }
+
+    builder: String_Builder;
+    appended := 0;
+    for i: first..lines.count - 1 {
+        line := lines[i];
+        if line.count == 0 continue;
+        // split ate the "\n[done]" separator of every fragment after the
+        // first; restore it. The first fragment keeps whatever prefix the
+        // batch began with.
+        if appended > 0 append(*builder, "\n[done]");
+        append(*builder, line);
+        appended += 1;
+    }
+
+    text := builder_to_string(*builder);
+    if text.count > 0 {
+        array_add(messages, Message.{ role = "user", content = tprint("[async notification]\n%", text) });
+    }
 }

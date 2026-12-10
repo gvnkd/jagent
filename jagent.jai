@@ -38,6 +38,7 @@
                          (default 65536; "0" omits the limit)
         JAGENT_CWD        directory the bash tool runs its commands in
                          (default: the directory jagent was started in)
+        JAGENT_PENDING_LINES  async notifications kept per turn (default 4)
 
     Replies stream in while the model "thinks": the assistant's text is
     printed as it arrives, server-sent event by server-sent event, and tool
@@ -69,7 +70,8 @@
         src/highlight.jai      highlight_bash (the entry point)
         src/highlight_ast.jai  bash lexer, parser, tree colorer
         src/highlight_flat.jai the flat-scan fallback colorer
-        src/tool.jai           run_bash: the one tool
+        src/tool.jai           run_bash: the one tool (sync and async)
+        src/pending.jai        watching async commands; the "it is done" notices
         src/loop.jai           repeat detection
         src/request.jai        messages + tools -> request JSON
         src/chat.jai           the two exchanges, parse_assistant
@@ -93,6 +95,7 @@
 #load "src/highlight_ast.jai";
 #load "src/highlight.jai";
 #load "src/tool.jai";
+#load "src/pending.jai";
 #load "src/loop.jai";
 #load "src/request.jai";
 #load "src/sse.jai";
@@ -114,6 +117,8 @@ main :: () {
 }
 
 #import "Basic";
+Posix :: #import "POSIX";
+#import "File";
 #import "Process";
 #import "String";
 #import "Extensions/Json";

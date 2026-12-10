@@ -13,6 +13,7 @@ MAX_OUTPUT :: 16_000;       // bytes of command output handed back to the model
 MAX_REPEATS :: 3;           // identical commands allowed before the loop is broken
 MAX_TOKENS :: 65_536;       // output token budget sent to the API (0 omits max_tokens)
 THINKING :: "off";          // reasoning effort sent as "reasoning_effort" ("off" omits it)
+PENDING_NOTIFICATION_LINES :: 4; // async-command notifications kept per turn (JAGENT_PENDING_LINES overrides)
 
 // Runtime-configurable knobs. main parses JAGENT_MAX_TURNS / JAGENT_TIMEOUT_MS
 // / JAGENT_MAX_REPEATS into these at startup; the constants above are the defaults.
@@ -21,6 +22,7 @@ bash_timeout_ms: int = BASH_TIMEOUT_MS;
 max_repeats: int = MAX_REPEATS;
 max_tokens: int = MAX_TOKENS;   // output token budget (JAGENT_MAX_TOKENS overrides)
 thinking: string = THINKING;    // reasoning effort (JAGENT_THINKING overrides)
+pending_notification_lines: int = PENDING_NOTIFICATION_LINES; // async notices kept per turn (JAGENT_PENDING_LINES overrides)
 
 // The working directory every bash command starts in: wherever jagent itself was
 // started, read at startup by read_cwd (src/settings.jai) and handed to

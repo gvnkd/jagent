@@ -9,7 +9,12 @@
 # bash tool runs its commands in (JAGENT_CWD, the default, and the optional "cwd"
 # argument of a call), and the user prompt the harness sends - all of the last
 # ones checked against what the mock actually receives, via
-# JAGENT_MOCK_LOG_REQUEST=1.
+# JAGENT_MOCK_LOG_REQUEST=1. Section 12 exercises the bash tool's default
+# asynchronous path end to end: the call starts the command detached, the
+# "[done]" notification lands in the next turn's history, the sync flag
+# round-trips the wire, and JAGENT_PENDING_LINES caps the batch. Section 14
+# guards the async contract itself: the call must answer before a slow
+# command has finished, which the "[done]" line's own elapsed time proves.
 #
 # Usage: ./test.sh [path-to-jagent]   (default: ./jagent, or builds a temp one)
 set -eu
@@ -28,6 +33,7 @@ unset JAGENT_DEBUG
 # JAGENT_CWD is cleared like JAGENT_API_BASE: an inherited one would make the
 # "commands run where jagent was started" check pass for the wrong reason.
 unset JAGENT_CWD
+unset JAGENT_PENDING_LINES
 # JAGENT_API_BASE is set per run; cleared so an inherited one cannot point a
 # check at a real endpoint (the last section deliberately aims at a dead port).
 unset JAGENT_API_BASE
@@ -64,6 +70,9 @@ cleanup() {
     [ -n "${M3:-}" ] && kill "$M3" 2>/dev/null
     [ -n "${M4:-}" ] && kill "$M4" 2>/dev/null
     [ -n "${PWD_MOCK:-}" ] && kill "$PWD_MOCK" 2>/dev/null
+    [ -n "${M5:-}" ] && kill "$M5" 2>/dev/null
+    [ -n "${M6:-}" ] && kill "$M6" 2>/dev/null
+    [ -n "${M7:-}" ] && kill "$M7" 2>/dev/null
     rm -rf "$WORK_DIR" 2>/dev/null
     return 0
 }
@@ -72,7 +81,9 @@ trap cleanup EXIT
 # Log mock output to files so a failed bind is diagnosable.
 "$PYTHON" mock_server.py "$PORT_MAIN" >"$MOCK_LOG_DIR/main.log" 2>&1 &
 M1=$!
-JAGENT_MOCK_COMMAND="sleep 3" "$PYTHON" mock_server.py "$PORT_SLEEP" >"$MOCK_LOG_DIR/sleep.log" 2>&1 &
+# The sleep mock asks to run synchronously: the timeout only exists on the
+# sync path, and test 5 asserts it fires.
+JAGENT_MOCK_SYNC=1 JAGENT_MOCK_COMMAND="sleep 3" "$PYTHON" mock_server.py "$PORT_SLEEP" >"$MOCK_LOG_DIR/sleep.log" 2>&1 &
 M2=$!
 # A mock that never answers in prose, only asking for the same command again.
 JAGENT_MOCK_MODE="loop" JAGENT_MOCK_COMMAND="echo same" JAGENT_MOCK_LOG_REQUEST=1 "$PYTHON" mock_server.py "$PORT_LOOP" >"$MOCK_LOG_DIR/loop.log" 2>&1 &
@@ -90,6 +101,14 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 expect_contains() {
     # expect_contains <haystack> <needle> <label>
     case "$1" in *"$2"*) ;; *) fail "$3: expected output to contain: $2
+--- actual output ---
+$1
+-------------------";; esac
+}
+
+expect_not_contains() {
+    # expect_not_contains <haystack> <needle> <label>
+    case "$1" in *"$2"*) fail "$3: expected output NOT to contain: $2
 --- actual output ---
 $1
 -------------------";; esac
@@ -136,10 +155,17 @@ wait_for_port() {
     return 1
 }
 
+# A mock for the default asynchronous path: the command it asks for carries no
+# flag, so jagent starts it detached.
+PORT_ASYNC=8905
+JAGENT_MOCK_LOG_REQUEST=1 JAGENT_MOCK_COMMAND="echo async-done" "$PYTHON" mock_server.py "$PORT_ASYNC" >"$MOCK_LOG_DIR/async.log" 2>&1 &
+M5=$!
+
 wait_for_port "$PORT_MAIN"
 wait_for_port "$PORT_SLEEP"
 wait_for_port "$PORT_LOOP"
 wait_for_port "$PORT_REQ"
+wait_for_port "$PORT_ASYNC"
 
 echo "1/11 usage output"
 out=$("$BIN" 2>&1)
@@ -167,6 +193,8 @@ expect_contains "$out" '[bash #0] echo hello from the jagent mock' "max_turns=1 
 expect_contains "$out" 'stopped after 1 turns' "max_turns=1 stopped the loop"
 
 echo "5/11 JAGENT_TIMEOUT_MS override (timeout path)"
+# The timeout applies to sync calls, and the sleep mock asks for one, so the
+# kill fires inside the tool call rather than in the end-of-run sweep.
 out=$(JAGENT_TIMEOUT_MS=200 JAGENT_API_BASE="$SLEEP_BASE" "$BIN" "sleep test" 2>/dev/null)
 expect_contains "$out" '[bash #0] sleep 3' "sleep command ran"
 expect_contains "$out" 'timed out after 200 ms' "200 ms timeout took effect"
@@ -262,7 +290,7 @@ expect_contains "$(request_with "$MOCK_LOG_DIR/req.log" '"tools"')" "The command
 # bound by the suite and a server that is merely killed keeps its port until the
 # kernel notices, which would leave the second check answering from the first
 # check's environment.
-PORT_PWD=8906
+PORT_PWD=8907
 
 ask_and_stop_pwd_mock () {
     # ask_and_stop_pwd_mock [command] [cwd]
@@ -277,7 +305,9 @@ ask_and_stop_pwd_mock () {
     if [ -n "${2:-}" ]; then export JAGENT_MOCK_CWD="$2"; else unset JAGENT_MOCK_CWD; fi
     # Request logging on: the check below reads the call's "cwd" argument out of
     # this log, the same way the wire checks read the other request parameters.
-    JAGENT_MOCK_LOG_REQUEST=1 "$PYTHON" mock_server.py "$PORT_PWD" >"$MOCK_LOG_DIR/pwd.log" 2>&1 &
+    # The checks read the synchronous report ("stdout:" block), so the calls
+    # ask to run synchronously; without the flag they would start detached.
+    JAGENT_MOCK_SYNC=1 JAGENT_MOCK_LOG_REQUEST=1 "$PYTHON" mock_server.py "$PORT_PWD" >"$MOCK_LOG_DIR/pwd.log" 2>&1 &
     PWD_MOCK=$!
     wait_for_port "$PORT_PWD"
     # The mock prints one line when it comes up, naming the command it will ask
@@ -341,5 +371,76 @@ echo "11/11 invalid overrides warn and fall back"
 out=$(JAGENT_MAX_TURNS=abc JAGENT_TIMEOUT_MS=-5 JAGENT_API_BASE=http://127.0.0.1:9/v1 "$BIN" "x" 2>&1 || true)
 expect_contains "$out" 'JAGENT_MAX_TURNS="abc" is not a positive integer; using default 100' "bad max turns warns"
 expect_contains "$out" 'JAGENT_TIMEOUT_MS="-5" is not a positive integer; using default 30000' "bad timeout warns"
+
+echo "12/12 async bash calls: started detached, [done] notifies the next turn"
+ASYNC_BASE="http://127.0.0.1:$PORT_ASYNC/v1"
+# The run: turn 0 starts the async command, turn 1 must open with its [done]
+# notification (the mock's short echo is long done by then). JAGENT_STREAM=0 to
+# keep the transcript to the tool lines.
+: >"$MOCK_LOG_DIR/async.log"
+out=$(JAGENT_STREAM=0 JAGENT_API_BASE="$ASYNC_BASE" "$BIN" "run it in the background" 2>/dev/null)
+expect_contains "$out" 'async: started with pid' "an async call answers at once, with the pid"
+case "$out" in *'exit code:'*) fail "async: the tool result must not carry an exit code - the command was not waited for";; esac
+expect_contains "$out" '[done] async bash' "the finish is notified"
+expect_contains "$out" 'exited with code 0' "the command ran to its end"
+expect_contains "$out" 'async-done' "the notification carries the command's output"
+# The "it is done" signal is injected at the start of the next turn, so the
+# second request's history holds it - asserted against the mock's log, not the
+# transcript.
+expect_contains "$(request_with "$MOCK_LOG_DIR/async.log" '[async notification]')" '[async notification]' "the notification reached the model"
+expect_contains "$(request_with "$MOCK_LOG_DIR/async.log" 'exited with code 0')" 'exited with code 0' "the notification names how it ended"
+expect_contains "$(request_with "$MOCK_LOG_DIR/async.log" 'async-done')" 'async-done' "the notification carries the output"
+# The async calls never ask to wait: no replayed call carries the sync flag
+# (jagent's compact serializer writes it as "sync":true, no space).
+expect_not_contains "$(request_with "$MOCK_LOG_DIR/async.log" 'tool_call_id')" '\"sync\":true' "the async calls never carry the sync flag"
+# JAGENT_PENDING_LINES caps how many notification lines one turn keeps. The
+# mock starts one async command per turn, so turn 2's batch has 2 lines; with
+# the cap at 1 only the last stays. JAGENT_MAX_TURNS=2 ends the run right after.
+: >"$MOCK_LOG_DIR/async.log"
+out=$(JAGENT_PENDING_LINES=1 JAGENT_MAX_TURNS=2 JAGENT_STREAM=0 JAGENT_API_BASE="$ASYNC_BASE" "$BIN" "background again" 2>/dev/null)
+second_history="$(request_with "$MOCK_LOG_DIR/async.log" '"role": "user"')"
+expect_contains "$second_history" '[async notification]' "a capped batch is still delivered"
+case "$second_history" in
+    *'exited with code 0 after '*' ms; output (first 16000 bytes):'*)
+        fail "JAGENT_PENDING_LINES=1 should keep only the last notification line, without the output tail"
+        ;;
+esac
+
+echo "13/13 sync bash calls: run to the end inside the call"
+PORT_SYNC=8908
+JAGENT_MOCK_SYNC=1 JAGENT_MOCK_LOG_REQUEST=1 JAGENT_MOCK_COMMAND="echo sync-result && pwd" "$PYTHON" mock_server.py "$PORT_SYNC" >"$MOCK_LOG_DIR/sync.log" 2>&1 &
+M6=$!
+wait_for_port "$PORT_SYNC"
+SYNC_BASE="http://127.0.0.1:$PORT_SYNC/v1"
+out=$(JAGENT_STREAM=0 JAGENT_API_BASE="$SYNC_BASE" "$BIN" "run it and tell me" 2>/dev/null)
+expect_contains "$out" 'exit code: 0' "a sync call reports the exit code - it waited"
+expect_contains "$out" 'sync-result' "the tool result carries the output"
+expect_not_contains "$out" 'async: started with pid' "a sync call is not started detached"
+expect_not_contains "$out" '[done] async bash' "a sync call never gets a [done] notification"
+expect_contains "$(cat "$MOCK_LOG_DIR/sync.log")" '\"sync\":true' "the sync flag reached the endpoint"
+expect_not_contains "$out" 'jagent-async-' "a sync call's result never mentions the async log path"
+kill "$M6" 2>/dev/null || true
+
+echo "14/14 an async call answers before the command has finished"
+# The contract: the call returns at once, so the harness records the start
+# time before the command could have done any work, and a 2-second command's
+# [done] reports at least its sleep. The launcher once waited for the command
+# before answering: then the start time was recorded after the finish and the
+# same [done] reported only the few hundred milliseconds in between.
+PORT_SLOW=8909
+JAGENT_MOCK_COMMAND="sleep 2; echo async-slow-done" "$PYTHON" mock_server.py "$PORT_SLOW" >"$MOCK_LOG_DIR/slow.log" 2>&1 &
+M7=$!
+wait_for_port "$PORT_SLOW"
+SLOW_BASE="http://127.0.0.1:$PORT_SLOW/v1"
+out=$(JAGENT_STREAM=0 JAGENT_API_BASE="$SLOW_BASE" "$BIN" "start it and move on" 2>/dev/null)
+expect_contains "$out" 'async: started with pid' "the async call answered"
+expect_contains "$out" '[done] async bash' "the finish was notified"
+expect_contains "$out" 'async-slow-done' "the notification carries the command's output"
+elapsed=$(printf '%s\n' "$out" | sed -n 's/.*exited with code 0 after \([0-9][0-9]*\) ms.*/\1/p' | head -1)
+[ -n "$elapsed" ] || fail "the [done] line did not carry an elapsed time"
+if [ "$elapsed" -lt 1500 ]; then
+    fail "the async call waited for the command: [done] reports only ${elapsed} ms for a 2-second command"
+fi
+kill "$M7" 2>/dev/null || true
 
 echo "all checks passed"

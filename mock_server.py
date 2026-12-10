@@ -19,6 +19,11 @@ parsing and tool loop end to end.
     optional "cwd" argument of the bash tool can be exercised (the tests run one
     command from a temporary directory and check the result is that directory).
 
+    JAGENT_MOCK_SYNC="1" makes the asked call carry "sync": true, so jagent runs
+    the command to the end inside the call instead of starting it detached. The
+    tests use it to exercise the synchronous path; every call without it is
+    asynchronous by default.
+
     JAGENT_MOCK_LOG_REQUEST=1 logs every request body, which is how the tests
     check what the model was actually sent (reasoning_effort, max_tokens, the
     tool schema, the cwd argument, ...).
@@ -45,16 +50,26 @@ MODE = os.environ.get("JAGENT_MOCK_MODE", "")
 # here: JAGENT_MOCK_COMMAND="pwd" to ask for the directory itself, and
 # JAGENT_MOCK_CWD to make a call carry an argument of its own.
 CWD = os.environ.get("JAGENT_MOCK_CWD", "")
+
+# JAGENT_MOCK_SYNC="1" makes the asked call carry "sync": true, the bash tool's
+# opt-in "run to the end inside the call" flag. Without it a call is
+# asynchronous: jagent starts the command detached and the mock's next turn is
+# where the "[done]" notification must arrive (it is injected at the start of
+# every turn, so it is in the history the second request carries).
+SYNC = os.environ.get("JAGENT_MOCK_SYNC", "")
 # One line at startup naming what this mock will ask for, so a log of a run says
 # which environment the mock was started with.
 print("mock: asking for %r in %r" % (COMMAND, CWD or "the default directory"), file=sys.stderr, flush=True)
 
 
 def arguments_for(command):
-    """The arguments of one tool call: the command, and the directory when one is set."""
+    """The arguments of one tool call: the command, the directory and the sync
+    flag, each only when one is set."""
     arguments = {"command": command}
     if CWD:
         arguments["cwd"] = CWD
+    if SYNC:
+        arguments["sync"] = True
     return arguments
 
 
