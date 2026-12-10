@@ -7,7 +7,8 @@
 // the questionnaire it carries, and `agent` collects the turns.
 Tool_Call :: struct {
     id: string;        // the call's id, echoed back in the tool result
-    name: string;      // which tool it is: "bash" or "ask_user"; "" replays as bash
+    name: string;      // which tool it is: "bash", "list_shells" or "ask_user"; "" replays as bash
+    title: string;     // short name for this command/shell (bash calls, required)
     command: string;   // the bash command to run (bash calls)
     cwd: string;       // the directory this one command runs in; "" means the default
     sync: bool;        // true: run to the end inside this call; the default is async (detached)

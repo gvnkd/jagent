@@ -80,11 +80,20 @@ run_stream_call :: (call: *Stream_Call) {
     call.ok, call.message, call.error_message = stream_exchange(call.base, call.key, call.body);
 }
 
+// Whether `name` is one of the tools this harness offers.
+known_tool :: (name: string) -> bool {
+    return name == "bash" || name == "list_shells" || name == "ask_user";
+}
+
+unknown_tool_error :: (name: string) -> string {
+    return sprint("the model asked for the tool '%', but the only tools are bash, list_shells and ask_user", name);
+}
+
 // One tool call out of the wire: the function name decides which arguments
-// are read. bash carries command/cwd/sync; ask_user carries the questions
-// document. An unknown name is the model asking for a tool that does not
-// exist, and the exchange fails on it - a history that cannot be answered is
-// worse than a loud error.
+// are read. bash carries title/command/cwd/sync; ask_user carries the
+// questions document; list_shells carries none. An unknown name is the model
+// asking for a tool that does not exist, and the exchange fails on it - a
+// history that cannot be answered is worse than a loud error.
 tool_call_from_json :: (name: string, arguments: string) -> (call: Tool_Call, error_message: string) {
     call: Tool_Call;
     call.name = name;
@@ -93,7 +102,10 @@ tool_call_from_json :: (name: string, arguments: string) -> (call: Tool_Call, er
     if args_error.kind == .NONE {
         if name == "ask_user" {
             call.questions = json_text(json_member(*args, "questions"));
+        } else if name == "list_shells" {
+            // No arguments.
         } else {
+            call.title = json_text(json_member(*args, "title"));
             call.command = json_text(json_member(*args, "command"));
             call.cwd = json_text(json_member(*args, "cwd"));
             call.sync = json_flag(json_member(*args, "sync"));
@@ -105,6 +117,8 @@ tool_call_from_json :: (name: string, arguments: string) -> (call: Tool_Call, er
         if call.questions.count == 0 {
             return call, copy_string("the ask_user call carried no questions");
         }
+    } else if name == "list_shells" {
+        // No arguments to validate.
     } else {
         if call.command.count == 0 {
             return call, copy_string("the bash call carried no command");
@@ -203,8 +217,8 @@ stream_exchange :: (base: string, key: string, body: string) -> (ok: bool, messa
     // parse_assistant applies to a whole reply.
     i := 0;
     while i < state.calls.count {
-        if state.names[i] != "bash" && state.names[i] != "ask_user" {
-            return false, .{}, sprint("the model asked for the tool '%', but the only tools are bash and ask_user", state.names[i]);
+        if !known_tool(state.names[i]) {
+            return false, .{}, unknown_tool_error(state.names[i]);
         }
 
         arguments := builder_to_string(*state.args[i]);
@@ -214,6 +228,10 @@ stream_exchange :: (base: string, key: string, body: string) -> (ok: bool, messa
         if parse_error.count > 0 {
             return false, .{}, parse_error;
         }
+        // Keep the id the stream opened this call with: the tool result points
+        // back at it by tool_call_id, and without it the model cannot match the
+        // answer to its call (ask_user used to lose it here and ask again).
+        call.id = state.calls[i].id;
 
         array_add(*message.tool_calls, call);
         i += 1;
@@ -263,8 +281,8 @@ parse_assistant :: (text: string) -> (ok: bool, message: Message, error_message:
             function := json_member(call_value, "function");
             name := json_text(json_member(function, "name"));
 
-            if name != "bash" && name != "ask_user" {
-                return false, .{}, sprint("the model asked for the tool '%', but the only tools are bash and ask_user", name);
+            if !known_tool(name) {
+                return false, .{}, unknown_tool_error(name);
             }
 
             arguments := json_text(json_member(function, "arguments"));

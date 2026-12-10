@@ -30,6 +30,11 @@ parsing and tool loop end to end.
     string "true" instead - what a model sends when the schema declared the
     property a string - which the harness must read as set all the same.
 
+    Every bash call carries a "title" (JAGENT_MOCK_TITLE, default "mock command");
+    JAGENT_MOCK_NO_TITLE="1" omits it, to exercise the harness's missing-title
+    tool error. A JAGENT_MOCK_SEQUENCE entry of {"tool": "list_shells"} calls
+    list_shells instead of bash.
+
     JAGENT_MOCK_LOG_REQUEST=1 logs every request body, which is how the tests
     check what the model was actually sent (reasoning_effort, max_tokens, the
     tool schema, the cwd argument, ...).
@@ -81,6 +86,11 @@ SYNC = os.environ.get("JAGENT_MOCK_SYNC", "")
 # property a string. The harness must read that spelling as set; the tests
 # exercise the lenient parse.
 SYNC_STRING = os.environ.get("JAGENT_MOCK_SYNC_STRING", "")
+# JAGENT_MOCK_TITLE is the title every bash call carries (the bash tool's
+# required argument); JAGENT_MOCK_NO_TITLE="1" omits it so the tests can
+# check that a call without a title is refused as a tool error.
+TITLE = os.environ.get("JAGENT_MOCK_TITLE", "mock command")
+NO_TITLE = os.environ.get("JAGENT_MOCK_NO_TITLE", "")
 # JAGENT_MOCK_ASK="1" makes the first turn ask the ask_user tool instead of
 # bash: the questionnaire round trip - schema, questions document, tool result
 # - exercised end to end. The questions themselves come from
@@ -121,6 +131,8 @@ def arguments_for(command):
     """The arguments of one tool call: the command, the directory and the sync
     flag, each only when one is set."""
     arguments = {"command": command}
+    if not NO_TITLE:
+        arguments["title"] = TITLE
     if CWD:
         arguments["cwd"] = CWD
     if SYNC:
@@ -130,13 +142,14 @@ def arguments_for(command):
     return arguments
 
 
-def call_id(message, turns):
-    """The id the tool call carries, so the stream and json paths agree.
-
-    Each turn gets its own id, because a real endpoint does; a client that keys
-    tool results by id needs to see that the ids differ.
-    """
-    return (message.get("tool_calls") or [{"id": "call_%d" % turns}])[0]["id"]
+def step_arguments(command, force_sync):
+    """Arguments for a JAGENT_MOCK_SEQUENCE command: sync when it is a bare string."""
+    arguments = {"command": command}
+    if not NO_TITLE:
+        arguments["title"] = TITLE
+    if force_sync:
+        arguments["sync"] = True
+    return arguments
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -166,24 +179,51 @@ class Handler(BaseHTTPRequestHandler):
 
         if SEQUENCE and tool_results < len(SEQUENCE):
             step = SEQUENCE[tool_results]
-            commands = [step] if isinstance(step, str) else step
-            message = {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {
-                        "id": "call_%d_%d" % (turns, i),
-                        "type": "function",
-                        "function": {
-                            "name": "bash",
-                            "arguments": json.dumps(
-                                {"command": cmd, "sync": True} if isinstance(step, str) else {"command": cmd}
-                            ),
-                        },
-                    }
-                    for i, cmd in enumerate(commands)
-                ],
-            }
+            if isinstance(step, dict) and "commands" in step:
+                message = {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_%d_%d" % (turns, i),
+                            "type": "function",
+                            "function": {
+                                "name": "bash",
+                                "arguments": json.dumps(step_arguments(cmd, True)),
+                            },
+                        }
+                        for i, cmd in enumerate(step["commands"])
+                    ],
+                }
+            elif isinstance(step, dict):
+                message = {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_%d_0" % turns,
+                            "type": "function",
+                            "function": {"name": step["tool"], "arguments": "{}"},
+                        }
+                    ],
+                }
+            else:
+                commands = [step] if isinstance(step, str) else step
+                message = {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_%d_%d" % (turns, i),
+                            "type": "function",
+                            "function": {
+                                "name": "bash",
+                                "arguments": json.dumps(step_arguments(cmd, isinstance(step, str))),
+                            },
+                        }
+                        for i, cmd in enumerate(commands)
+                    ],
+                }
         elif SEQUENCE:
             message = {"role": "assistant", "content": "sequence done"}
         elif saw_tool_result:
@@ -240,30 +280,47 @@ class Handler(BaseHTTPRequestHandler):
         # The same answer as send_json, cut into SSE deltas: the tool call's
         # arguments arrive in two fragments a real client must reassemble.
         if message.get("tool_calls"):
-            call = message["tool_calls"][0]
-            arguments = call["function"]["arguments"]
-            # The function name rides the first delta, as a real endpoint sends
-            # it - the client reassembles calls from these fragments.
-            name = call["function"]["name"]
-            cut = len(arguments) // 2
+            calls = message["tool_calls"]
+            # Every call opens in the first delta with its id and name (tagged
+            # by index), then the argument fragments arrive interleaved across
+            # calls - so a client that ignores the index cannot reassemble
+            # parallel calls correctly.
             deltas = [
                 (
                     {
                         "role": "assistant",
                         "tool_calls": [
                             {
-                                "index": 0,
-                                "id": call_id(message, turns),
+                                "index": i,
+                                "id": call["id"],
                                 "type": "function",
-                                "function": {"name": name, "arguments": ""},
+                                "function": {"name": call["function"]["name"], "arguments": ""},
                             }
+                            for i, call in enumerate(calls)
                         ],
                     },
                     None,
-                ),
-                ({"tool_calls": [{"index": 0, "function": {"name": name, "arguments": arguments[:cut]}}]}, None),
-                ({"tool_calls": [{"index": 0, "function": {"name": name, "arguments": arguments[cut:]}}]}, "tool_calls"),
+                )
             ]
+            fragments = []
+            for i, call in enumerate(calls):
+                arguments = call["function"]["arguments"]
+                cut = len(arguments) // 2
+                fragments.append((i, call["function"]["name"], [arguments[:cut], arguments[cut:]]))
+            for part in (0, 1):
+                deltas.append(
+                    (
+                        {
+                            "tool_calls": [
+                                {"index": i, "function": {"name": name, "arguments": pieces[part]}}
+                                for i, name, pieces in fragments
+                                if pieces[part]
+                            ]
+                        },
+                        None,
+                    )
+                )
+            deltas[-1] = (deltas[-1][0], "tool_calls")
         else:
             content = message["content"]
             cut = max(1, len(content) // 3)  # a few content deltas, not just one

@@ -50,6 +50,9 @@ run_in :: (call: Tool_Call) -> string {
 }
 
 run_bash :: (call: Tool_Call) -> string {
+    if call.title.count == 0 {
+        return "error: the bash tool requires a short \"title\" naming this command or background shell\n";
+    }
     if call.sync return run_bash_sync(call);
     return run_bash_async(call);
 }
@@ -60,6 +63,7 @@ run_bash :: (call: Tool_Call) -> string {
 // src/ask.jai; everything below this line is bash.
 run_tool :: (call: Tool_Call) -> string {
     if call.name == "ask_user" return run_ask(call);
+    if call.name == "list_shells" return run_list_shells();
     return run_bash(call);
 }
 
@@ -155,11 +159,11 @@ run_bash_async :: (call: Tool_Call) -> string {
         return "error: the command started, but its pid could not be read\n";
     }
 
-    pending_add(pid, call.command, log_path);
+    pending_add(pid, call.title, call.command, log_path);
 
     builder: String_Builder;
-    append(*builder, tprint("async: started with pid %. it is not done yet - this call never waits for it.\n", pid));
-    append(*builder, tprint("to check on it later, run: ps -p %\n", pid));
+    append(*builder, tprint("async: started \"%\" with pid %. it is not done yet - this call never waits for it.\n", call.title, pid));
+    append(*builder, tprint("to check on it later, run: ps -p % (or list all running async shells with list_shells)\n", pid));
     append(*builder, tprint("when it is done, the harness prints a notification at the start of the next turn; ask for its result with: cat %", log_path));
     return builder_to_string(*builder);
 }
@@ -220,6 +224,7 @@ shell_quote :: (text: string) -> string {
 // command finishes.
 Pending_Command :: struct {
     pid: s32;
+    title: string;   // the call's title, for list_shells and the notification
     command: string; // the shell command, for the notification
     started_ms: s64;
     log_path: string; // /tmp/jagent-async-<jagentpid>-<n>.log
@@ -238,9 +243,10 @@ async_log_seq: s64;
 // drain (once per turn) and the final sweep walk it linearly.
 pending_commands: [..] Pending_Command;
 
-pending_add :: (pid: s32, command: string, log_path: string) {
+pending_add :: (pid: s32, title: string, command: string, log_path: string) {
     item: Pending_Command;
     item.pid = pid;
+    item.title = copy_string(title);
     item.command = copy_string(command);
     item.log_path = copy_string(log_path);
     item.started_ms = monotonic_ms();

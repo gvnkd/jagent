@@ -33,6 +33,15 @@
 # ending the session, the repeat note only claims identical output when it
 # really is identical, and async [done] notifications keep their header and
 # multi-line output (and preserve quotes/backslashes in the command).
+# Section 22 checks the bash tool's mandatory "title": required in the schema,
+# replayed in the history, and a call without it refused as a tool error.
+# Section 23 checks the list_shells tool: the schema reaches the endpoint, a
+# running async shell is reported with its title and pid, and the empty case
+# says so. Section 24 runs ask_user on a pty with streaming enabled and checks
+# the tool call's id survives into the history and matches the tool result's
+# tool_call_id - without it the model could not match the answers to its call
+# and asked the same questions again. Section 25 checks parallel streamed tool
+# calls reassemble by their `index` rather than merging into the last call.
 #
 # Usage: ./test.sh [path-to-jagent]   (default: ./jagent, or builds a temp one)
 set -eu
@@ -108,6 +117,10 @@ cleanup() {
     kill_mock "${M12:-}"
     kill_mock "${M13:-}"
     kill_mock "${M14:-}"
+    kill_mock "${M15:-}"
+    kill_mock "${M16:-}"
+    kill_mock "${M17:-}"
+    kill_mock "${M18:-}"
     rm -rf "$WORK_DIR" 2>/dev/null || true
     return 0
 }
@@ -202,7 +215,7 @@ wait_for_port "$PORT_LOOP"
 wait_for_port "$PORT_REQ"
 wait_for_port "$PORT_ASYNC"
 
-echo "1/21 usage output"
+echo "1/25 usage output"
 out=$("$BIN" 2>&1)
 expect_contains "$out" 'usage: jagent' "usage"
 expect_contains "$out" 'JAGENT_API_BASE' "usage documents env vars"
@@ -212,36 +225,36 @@ expect_contains "$out" 'JAGENT_THINKING' "usage documents the thinking effort ov
 expect_contains "$out" 'JAGENT_MAX_TOKENS' "usage documents the output token override"
 expect_contains "$out" 'JAGENT_CWD' "usage documents the working directory override"
 
-echo "2/21 streaming tool loop"
+echo "2/25 streaming tool loop"
 out=$(JAGENT_API_BASE="$BASE" "$BIN" "do the thing" 2>/dev/null)
-expect_contains "$out" '[bash #0] echo hello from the jagent mock' "streaming ran the tool"
+expect_contains "$out" '[bash #0] mock command: echo hello from the jagent mock' "streaming ran the tool"
 expect_contains "$out" 'hello from the jagent mock' "streaming got the tool result back"
 
-echo "3/21 non-streaming tool loop"
+echo "3/25 non-streaming tool loop"
 out=$(JAGENT_STREAM=0 JAGENT_API_BASE="$BASE" "$BIN" "do the thing" 2>/dev/null)
-expect_contains "$out" '[bash #0] echo hello from the jagent mock' "non-streaming ran the tool"
+expect_contains "$out" '[bash #0] mock command: echo hello from the jagent mock' "non-streaming ran the tool"
 expect_contains "$out" 'hello from the jagent mock' "non-streaming got the tool result back"
 
-echo "4/21 JAGENT_MAX_TURNS override"
+echo "4/25 JAGENT_MAX_TURNS override"
 out=$(JAGENT_MAX_TURNS=1 JAGENT_API_BASE="$BASE" "$BIN" "do the thing" 2>/dev/null)
-expect_contains "$out" '[bash #0] echo hello from the jagent mock' "max_turns=1 still ran one tool call"
+expect_contains "$out" '[bash #0] mock command: echo hello from the jagent mock' "max_turns=1 still ran one tool call"
 expect_contains "$out" 'stopped after 1 turns' "max_turns=1 stopped the loop"
 
-echo "5/21 JAGENT_TIMEOUT_MS override (timeout path)"
+echo "5/25 JAGENT_TIMEOUT_MS override (timeout path)"
 # The timeout applies to sync calls, and the sleep mock asks for one, so the
 # kill fires inside the tool call rather than in the end-of-run sweep.
 out=$(JAGENT_TIMEOUT_MS=200 JAGENT_API_BASE="$SLEEP_BASE" "$BIN" "sleep test" 2>/dev/null)
-expect_contains "$out" '[bash #0] sleep 3' "sleep command ran"
+expect_contains "$out" '[bash #0] mock command: sleep 3' "sleep command ran"
 expect_contains "$out" 'timed out after 200 ms' "200 ms timeout took effect"
 
-echo "6/21 a repeated command is refused, and the session keeps going"
+echo "6/25 a repeated command is refused, and the session keeps going"
 : >"$MOCK_LOG_DIR/loop.log"   # assert on this run's requests, not an earlier one's
 # JAGENT_MAX_TURNS bounds the stuck loop mock: the gate refuses the repeats but
 # no longer ends the session, so the run goes on to the turn cap.
 out=$(JAGENT_MAX_TURNS=5 JAGENT_STREAM=0 JAGENT_API_BASE="$LOOP_BASE" "$BIN" "spin" 2>/dev/null)
-expect_contains "$out" '[bash #0] echo same' "the loop mock's command ran the first time"
-expect_contains "$out" '[bash #1] echo same' "a repeated command is still run once"
-expect_contains "$out" '[bash #2] echo same' "a repeated command is still run twice"
+expect_contains "$out" '[bash #0] mock command: echo same' "the loop mock's command ran the first time"
+expect_contains "$out" '[bash #1] mock command: echo same' "a repeated command is still run once"
+expect_contains "$out" '[bash #2] mock command: echo same' "a repeated command is still run twice"
 expect_contains "$out" 'already run this exact command 4 times in a row' "the repeat gate fired"
 expect_contains "$out" 'do not run it again' "the refusal tells the agent not to repeat"
 expect_contains "$out" 'stopped after 5 turns without a final answer' "the repeat gate did not kill the session"
@@ -256,7 +269,7 @@ expect_contains "$(request_with "$MOCK_LOG_DIR/loop.log" 'do not run it again')"
 
 REQ_BASE="http://127.0.0.1:$PORT_REQ/v1"
 
-echo "7/21 the task is the whole command line, not just the first argument"
+echo "7/25 the task is the whole command line, not just the first argument"
 # Every run logs on its own (: > below), and the prompt is the user message it
 # carries - the same message on every turn of that run.
 : >"$MOCK_LOG_DIR/req.log"
@@ -269,7 +282,7 @@ expect_contains "$(prompt_of "$MOCK_LOG_DIR/req.log")" '"content": "do the thing
 JAGENT_STREAM=0 JAGENT_API_BASE="$REQ_BASE" "$BIN" summarize the read me and the changelog 2>/dev/null >/dev/null
 expect_contains "$(prompt_of "$MOCK_LOG_DIR/req.log")" '"content": "summarize the read me and the changelog"' "a longer task keeps every word, in order"
 
-echo "8/21 thinking effort and max tokens reach the API"
+echo "8/25 thinking effort and max tokens reach the API"
 : >"$MOCK_LOG_DIR/req.log"
 JAGENT_THINKING=xhigh JAGENT_MAX_TOKENS=65536 JAGENT_API_BASE="$REQ_BASE" "$BIN" "think hard" 2>/dev/null >/dev/null
 req_log="$(request_with "$MOCK_LOG_DIR/req.log" reasoning_effort)"
@@ -293,21 +306,21 @@ expect_contains "$(cat "$MOCK_LOG_DIR/warn.log")" 'JAGENT_THINKING="medium" is n
 JAGENT_MAX_TOKENS=0 JAGENT_API_BASE="$REQ_BASE" "$BIN" "x" 2>/dev/null >/dev/null
 case "$(cat "$MOCK_LOG_DIR/req.log")" in *max_tokens*) fail "max_tokens=0 should omit the cap";; esac
 
-echo "9/21 JAGENT_MAX_REPEATS overrides how long a repeat is tolerated"
+echo "9/25 JAGENT_MAX_REPEATS overrides how long a repeat is tolerated"
 out=$(JAGENT_MAX_REPEATS=0 JAGENT_MAX_TURNS=5 JAGENT_API_BASE="$LOOP_BASE" "$BIN" "spin" 2>/dev/null)
 expect_contains "$out" 'JAGENT_MAX_REPEATS="0" is not a positive integer; using default 3' "max_repeats=0 warns and falls back"
-expect_contains "$out" '[bash #2] echo same' "the fallback default is 3 identical runs"
+expect_contains "$out" '[bash #2] mock command: echo same' "the fallback default is 3 identical runs"
 expect_contains "$out" 'already run this exact command 4 times in a row' "the fallback default refuses the 4th"
 out=$(JAGENT_MAX_REPEATS=5 JAGENT_MAX_TURNS=8 JAGENT_API_BASE="$LOOP_BASE" "$BIN" "spin" 2>/dev/null)
-expect_contains "$out" '[bash #4] echo same' "max_repeats=5 let five identical commands run"
+expect_contains "$out" '[bash #4] mock command: echo same' "max_repeats=5 let five identical commands run"
 expect_contains "$out" 'already run this exact command 6 times in a row' "max_repeats=5 refused the sixth"
 case "$out" in *'[bash #5]'*) fail "loop detection: max_repeats=5 should refuse the sixth identical run";; esac
 out=$(JAGENT_MAX_REPEATS=1 JAGENT_MAX_TURNS=3 JAGENT_API_BASE="$LOOP_BASE" "$BIN" "spin" 2>/dev/null)
-expect_contains "$out" '[bash #0] echo same' "max_repeats=1 still ran the first call"
+expect_contains "$out" '[bash #0] mock command: echo same' "max_repeats=1 still ran the first call"
 case "$out" in *'[bash #1]'*) fail "loop detection: max_repeats=1 should refuse a second identical run";; esac
 expect_contains "$out" 'already run this exact command 2 times in a row' "max_repeats=1 refused the second identical call"
 
-echo "10/21 the working directory: JAGENT_CWD, the default, and a call's own cwd"
+echo "10/25 the working directory: JAGENT_CWD, the default, and a call's own cwd"
 # The tool description is what the model reads about where its commands run, so
 # it must name the directory - not a placeholder, and not the repository the
 # tests happen to live in. request_with picks the request body out of the mock's
@@ -320,6 +333,8 @@ expect_contains "$tools" "The command starts in the working directory $PWD;" "th
 expect_contains "$tools" '"cwd": {' "the tool schema offers the optional cwd argument"
 expect_contains "$tools" '"required": [' "cwd is optional; only command is required"
 case "$tools" in *'"required": ["command", "cwd"]'*) fail "cwd should not be a required argument";; esac
+expect_contains "$tools" '"required": ["command", "title"]' "command and title are required; cwd and sync are optional"
+expect_contains "$tools" '"name": "list_shells"' "the list_shells schema reaches the endpoint"
 
 # JAGENT_CWD points the run somewhere else entirely, and the description follows.
 : >"$MOCK_LOG_DIR/req.log"
@@ -376,7 +391,7 @@ if [ -z "$out" ]; then
     echo "the run printed nothing; the mock's log:" >&2
     cat "$MOCK_LOG_DIR/pwd.log" >&2
 fi
-expect_contains "$out" '[bash #0] pwd' "the cwd mock's command ran"
+expect_contains "$out" '[bash #0] mock command: pwd' "the cwd mock's command ran"
 expect_contains "$out" "stdout:
 $WORK_DIR" "commands run in the directory jagent was started in"
 # JAGENT_CWD overrides that directory for the same run.
@@ -407,19 +422,19 @@ expect_contains "$out" "stdout:
 $WORK_DIR" "the command ran in the directory the call named"
 stop_pwd_mock
 
-echo "11/21 invalid overrides warn and fall back"
+echo "11/25 invalid overrides warn and fall back"
 out=$(JAGENT_MAX_TURNS=abc JAGENT_TIMEOUT_MS=-5 JAGENT_API_BASE=http://127.0.0.1:9/v1 "$BIN" "x" 2>&1 || true)
 expect_contains "$out" 'JAGENT_MAX_TURNS="abc" is not a positive integer; using default 100' "bad max turns warns"
 expect_contains "$out" 'JAGENT_TIMEOUT_MS="-5" is not a positive integer; using default 30000' "bad timeout warns"
 
-echo "12/21 async bash calls: started detached, [done] notifies the next turn"
+echo "12/25 async bash calls: started detached, [done] notifies the next turn"
 ASYNC_BASE="http://127.0.0.1:$PORT_ASYNC/v1"
 # The run: turn 0 starts the async command, turn 1 must open with its [done]
 # notification (the mock's short echo is long done by then). JAGENT_STREAM=0 to
 # keep the transcript to the tool lines.
 : >"$MOCK_LOG_DIR/async.log"
 out=$(JAGENT_STREAM=0 JAGENT_API_BASE="$ASYNC_BASE" "$BIN" "run it in the background" 2>/dev/null)
-expect_contains "$out" 'async: started with pid' "an async call answers at once, with the pid"
+expect_contains "$out" 'async: started "mock command" with pid' "an async call answers at once, with the pid"
 case "$out" in *'exit code:'*) fail "async: the tool result must not carry an exit code - the command was not waited for";; esac
 expect_contains "$out" '[done] async bash' "the finish is notified"
 expect_contains "$out" 'exited with code 0' "the command ran to its end"
@@ -440,11 +455,12 @@ expect_not_contains "$(request_with "$MOCK_LOG_DIR/async.log" 'tool_call_id')" '
 out=$(JAGENT_PENDING_LINES=1 JAGENT_MAX_TURNS=2 JAGENT_STREAM=0 JAGENT_API_BASE="$ASYNC_BASE" "$BIN" "background again" 2>/dev/null)
 second_history="$(request_with "$MOCK_LOG_DIR/async.log" '"role": "user"')"
 expect_contains "$second_history" '[async notification]' "a capped batch is still delivered"
-expect_contains "$second_history" '[done] async bash echo async-done' "a capped notification keeps its [done] header"
-expect_contains "$second_history" 'exited with code 0' "a capped notification keeps its exit code"
+expect_contains "$second_history" '[done] async bash' "a capped notification keeps its [done] header"
+expect_contains "$second_history" 'mock command' "a capped notification keeps its title"
+expect_contains "$second_history" 'echo async-done exited with code 0' "a capped notification keeps its exit code"
 expect_contains "$second_history" 'async-done' "a capped notification keeps its output"
 
-echo "13/21 sync bash calls: run to the end inside the call"
+echo "13/25 sync bash calls: run to the end inside the call"
 PORT_SYNC=8908
 JAGENT_MOCK_SYNC=1 JAGENT_MOCK_LOG_REQUEST=1 JAGENT_MOCK_COMMAND="echo sync-result && pwd" "$PYTHON" mock_server.py "$PORT_SYNC" >"$MOCK_LOG_DIR/sync.log" 2>&1 &
 M6=$!
@@ -453,13 +469,13 @@ SYNC_BASE="http://127.0.0.1:$PORT_SYNC/v1"
 out=$(JAGENT_STREAM=0 JAGENT_API_BASE="$SYNC_BASE" "$BIN" "run it and tell me" 2>/dev/null)
 expect_contains "$out" 'exit code: 0' "a sync call reports the exit code - it waited"
 expect_contains "$out" 'sync-result' "the tool result carries the output"
-expect_not_contains "$out" 'async: started with pid' "a sync call is not started detached"
+expect_not_contains "$out" 'async: started "mock command" with pid' "a sync call is not started detached"
 expect_not_contains "$out" '[done] async bash' "a sync call never gets a [done] notification"
 expect_contains "$(cat "$MOCK_LOG_DIR/sync.log")" '\"sync\":true' "the sync flag reached the endpoint"
 expect_not_contains "$out" 'jagent-async-' "a sync call's result never mentions the async log path"
 kill "$M6" 2>/dev/null || true
 
-echo "14/21 an async call answers before the command has finished"
+echo "14/25 an async call answers before the command has finished"
 # The contract: the call returns at once, so the harness records the start
 # time before the command could have done any work, and a 2-second command's
 # [done] reports at least its sleep. The launcher once waited for the command
@@ -471,7 +487,7 @@ M7=$!
 wait_for_port "$PORT_SLOW"
 SLOW_BASE="http://127.0.0.1:$PORT_SLOW/v1"
 out=$(JAGENT_STREAM=0 JAGENT_API_BASE="$SLOW_BASE" "$BIN" "start it and move on" 2>/dev/null)
-expect_contains "$out" 'async: started with pid' "the async call answered"
+expect_contains "$out" 'async: started "mock command" with pid' "the async call answered"
 expect_contains "$out" '[done] async bash' "the finish was notified"
 expect_contains "$out" 'async-slow-done' "the notification carries the command's output"
 elapsed=$(printf '%s\n' "$out" | sed -n 's/.*exited with code 0 after \([0-9][0-9]*\) ms.*/\1/p' | head -1)
@@ -481,7 +497,7 @@ if [ "$elapsed" -lt 1500 ]; then
 fi
 kill "$M7" 2>/dev/null || true
 
-echo "15/21 a string-spelled sync flag still runs synchronously"
+echo "15/25 a string-spelled sync flag still runs synchronously"
 # A model answers the schema it was shown: when "sync" was declared a string
 # property it sent "true" as a string, which the harness used to read as
 # "not set" - every call ran detached, and the model could never wait for
@@ -495,11 +511,11 @@ SYNCSTR_BASE="http://127.0.0.1:$PORT_SYNCSTR/v1"
 out=$(JAGENT_STREAM=0 JAGENT_API_BASE="$SYNCSTR_BASE" "$BIN" "run it and tell me" 2>/dev/null)
 expect_contains "$out" 'exit code: 0' "a string-spelled sync flag ran to the end inside the call"
 expect_contains "$out" 'sync-string-result' "the tool result carries the output"
-expect_not_contains "$out" 'async: started with pid' "the call was not started detached"
+expect_not_contains "$out" 'async: started "mock command" with pid' "the call was not started detached"
 expect_contains "$(request_with "$MOCK_LOG_DIR/syncstr.log" '"tools"')" '"sync": {"type": "boolean"' "the schema declares sync as a boolean"
 kill "$M8" 2>/dev/null || true
 
-echo "16/21 the ask_user tool: schema, questions round trip, no-terminal answer"
+echo "16/25 the ask_user tool: schema, questions round trip, no-terminal answer"
 PORT_ASK=8911
 JAGENT_MOCK_ASK=1 JAGENT_MOCK_LOG_REQUEST=1 "$PYTHON" mock_server.py "$PORT_ASK" >"$MOCK_LOG_DIR/ask.log" 2>&1 &
 M9=$!
@@ -523,7 +539,7 @@ expect_contains "$(request_with "$MOCK_LOG_DIR/ask.log" 'tool_call_id')" '"name"
 expect_contains "$(request_with "$MOCK_LOG_DIR/ask.log" 'tool_call_id')" '{\"questions\":' "the replayed call carries the questions document"
 kill "$M9" 2>/dev/null || true
 
-echo "17/21 the ask_user questionnaire on a real terminal: no staircase"
+echo "17/25 the ask_user questionnaire on a real terminal: no staircase"
 # Section 16 can only see the no-terminal fallback: piped, the walk never runs,
 # so the raw-mode terminal code is untested there. This check gives jagent a pty
 # (python's pty.fork - no external tool needed) and walks the questionnaire with
@@ -653,7 +669,7 @@ expect_contains "$pty_out" 'Which shell?' "the questionnaire was drawn"
 expect_contains "$pty_out" '[ Submit ]' "the summary page was drawn"
 kill "$M10" 2>/dev/null || true
 
-echo "18/21 the ask_user option cursor escapes a multi question at its ends"
+echo "18/25 the ask_user option cursor escapes a multi question at its ends"
 # A multi question's option list used to wrap inside itself: up at the first
 # option wrapped to the last and down at the last wrapped to the first, so up
 # and down could never reach the question above or below - the only way out of
@@ -829,7 +845,7 @@ fi
 expect_contains "$esc_out" 'the user answered:' "the submitted answers reached the model"
 kill "$M11" 2>/dev/null || true
 
-echo "19/21 the repeat counter resets after a different command runs"
+echo "19/25 the repeat counter resets after a different command runs"
 PORT_SEQ=8914
 SEQ_BASE="http://127.0.0.1:$PORT_SEQ/v1"
 # echo a, echo a, echo b, then echo a four times: the echo b in between must
@@ -839,18 +855,18 @@ JAGENT_MOCK_SEQUENCE='["echo a", "echo a", "echo b", "echo a", "echo a", "echo a
 M12=$!
 wait_for_port "$PORT_SEQ"
 out=$(JAGENT_MAX_TURNS=12 JAGENT_STREAM=0 JAGENT_API_BASE="$SEQ_BASE" "$BIN" "run the sequence" 2>/dev/null)
-expect_contains "$out" '[bash #0] echo a' "sequence: first echo a ran"
-expect_contains "$out" '[bash #1] echo a' "sequence: second echo a ran"
-expect_contains "$out" '[bash #2] echo b' "sequence: echo b ran"
-expect_contains "$out" '[bash #3] echo a' "sequence: the counter reset after echo b, so echo a ran again"
-expect_contains "$out" '[bash #4] echo a' "sequence: echo a ran a second time after the reset"
-expect_contains "$out" '[bash #5] echo a' "sequence: echo a ran a third time after the reset"
+expect_contains "$out" '[bash #0] mock command: echo a' "sequence: first echo a ran"
+expect_contains "$out" '[bash #1] mock command: echo a' "sequence: second echo a ran"
+expect_contains "$out" '[bash #2] mock command: echo b' "sequence: echo b ran"
+expect_contains "$out" '[bash #3] mock command: echo a' "sequence: the counter reset after echo b, so echo a ran again"
+expect_contains "$out" '[bash #4] mock command: echo a' "sequence: echo a ran a second time after the reset"
+expect_contains "$out" '[bash #5] mock command: echo a' "sequence: echo a ran a third time after the reset"
 expect_contains "$out" 'already run this exact command 4 times in a row' "sequence: the fourth echo a after the reset was refused"
 case "$out" in *'[bash #6]'*) fail "sequence: a fourth consecutive echo a after the reset should not run";; esac
 expect_contains "$out" 'sequence done' "sequence: the session continued to the final prose answer"
 kill "$M12" 2>/dev/null || true
 
-echo "20/21 a repeat note only claims identical output when the output is identical"
+echo "20/25 a repeat note only claims identical output when the output is identical"
 PORT_OUT=8915
 OUT_BASE="http://127.0.0.1:$PORT_OUT/v1"
 JAGENT_MOCK_SEQUENCE="[\"echo same\", \"echo same\", \"echo tick >> $WORK_DIR/ticks; wc -l < $WORK_DIR/ticks\", \"echo tick >> $WORK_DIR/ticks; wc -l < $WORK_DIR/ticks\"]" JAGENT_MOCK_LOG_REQUEST=1 "$PYTHON" mock_server.py "$PORT_OUT" >"$MOCK_LOG_DIR/out.log" 2>&1 &
@@ -864,7 +880,7 @@ expect_contains "$history" 'only repeat it if the machine state changed, otherwi
 expect_not_contains "$history" 'output is identical; do not run it again expecting a different result.\nexit code: 0\nstdout:\n2' "the changed output never got the identical-output note"
 kill "$M13" 2>/dev/null || true
 
-echo "21/21 async notifications keep their header and multi-line output"
+echo "21/25 async notifications keep their header and multi-line output"
 PORT_MULTI=8916
 MULTI_BASE="http://127.0.0.1:$PORT_MULTI/v1"
 # Ten lines of output: the old line-based truncation kept only the last four
@@ -901,9 +917,153 @@ wait_for_port "$PORT_MULTI"
 : >"$MOCK_LOG_DIR/multi.log"
 out=$(JAGENT_PENDING_LINES=2 JAGENT_MAX_TURNS=3 JAGENT_STREAM=0 JAGENT_API_BASE="$MULTI_BASE" "$BIN" "batch" 2>/dev/null)
 history="$(request_with "$MOCK_LOG_DIR/multi.log" '[async notification]')"
-expect_contains "$history" '[done] async bash echo bg2' "batch: the second-newest notification survived"
-expect_contains "$history" '[done] async bash echo bg3' "batch: the newest notification survived"
-expect_not_contains "$history" '[done] async bash echo bg1' "batch: the oldest notification was capped out"
+expect_contains "$history" '[done] async bash' "batch: the second-newest notification survived"
+expect_contains "$history" 'echo bg2 exited with code 0' "batch: the second-newest command survived"
+expect_contains "$history" 'echo bg3 exited with code 0' "batch: the newest notification survived"
+expect_not_contains "$history" 'echo bg1 exited with code 0' "batch: the oldest notification was capped out"
 kill "$M14" 2>/dev/null || true
+
+echo "22/25 the bash tool's mandatory title: schema, replay, and missing-title refusal"
+PORT_TITLE=8917
+TITLE_BASE="http://127.0.0.1:$PORT_TITLE/v1"
+JAGENT_MOCK_TITLE="check the tree" JAGENT_MOCK_COMMAND="echo titled-run" JAGENT_MOCK_LOG_REQUEST=1 "$PYTHON" mock_server.py "$PORT_TITLE" >"$MOCK_LOG_DIR/title.log" 2>&1 &
+M15=$!
+wait_for_port "$PORT_TITLE"
+: >"$MOCK_LOG_DIR/title.log"
+out=$(JAGENT_STREAM=0 JAGENT_API_BASE="$TITLE_BASE" "$BIN" "run with a title" 2>/dev/null)
+expect_contains "$out" '[bash #0] check the tree: echo titled-run' "the transcript names the call's title"
+expect_contains "$out" 'titled-run' "the titled command ran"
+expect_contains "$(request_with "$MOCK_LOG_DIR/title.log" 'tool_call_id')" '\"title\":\"check the tree\"' "the title round-tripped into the replayed call history"
+kill "$M15" 2>/dev/null || true
+wait "$M15" 2>/dev/null || true
+
+# A model that omits the required title gets a tool error it can fix, not a
+# dead session - and the command never runs.
+JAGENT_MOCK_NO_TITLE=1 JAGENT_MOCK_COMMAND="touch $WORK_DIR/untitled-ran" JAGENT_MOCK_LOG_REQUEST=1 "$PYTHON" mock_server.py "$PORT_TITLE" >"$MOCK_LOG_DIR/title.log" 2>&1 &
+M15=$!
+wait_for_port "$PORT_TITLE"
+: >"$MOCK_LOG_DIR/title.log"
+out=$(JAGENT_STREAM=0 JAGENT_API_BASE="$TITLE_BASE" "$BIN" "run without a title" 2>/dev/null)
+expect_contains "$out" 'requires a short "title"' "a missing title is reported back to the model"
+expect_contains "$(request_with "$MOCK_LOG_DIR/title.log" 'requires a short')" 'requires a short' "the missing-title refusal reached the history"
+if [ -e "$WORK_DIR/untitled-ran" ]; then
+    fail "a bash call without a title must not run its command"
+fi
+kill "$M15" 2>/dev/null || true
+
+echo "23/25 list_shells reports running async shells with their titles and pids"
+PORT_SHELLS=8918
+SHELLS_BASE="http://127.0.0.1:$PORT_SHELLS/v1"
+JAGENT_MOCK_TITLE="background sleeper" JAGENT_MOCK_SEQUENCE='[["sleep 1.5; echo slept"], {"tool": "list_shells"}]' JAGENT_MOCK_LOG_REQUEST=1 "$PYTHON" mock_server.py "$PORT_SHELLS" >"$MOCK_LOG_DIR/shells.log" 2>&1 &
+M16=$!
+wait_for_port "$PORT_SHELLS"
+: >"$MOCK_LOG_DIR/shells.log"
+out=$(JAGENT_MAX_TURNS=5 JAGENT_STREAM=0 JAGENT_API_BASE="$SHELLS_BASE" "$BIN" "start it and list it" 2>/dev/null)
+expect_contains "$out" '[shells #1] list running async shells' "the list_shells call ran"
+expect_contains "$out" '[done] async bash "background sleeper"' "the background sleeper finished and notified"
+# Turn 2's request carries the list_shells tool result: the title, the pid and
+# the command of the still-running shell.
+shells_req="$(request_with "$MOCK_LOG_DIR/shells.log" 'running async shells')"
+expect_contains "$shells_req" 'running async shells (1)' "list_shells counted the running shell"
+expect_contains "$shells_req" 'background sleeper' "list_shells reported the shell's title"
+expect_contains "$shells_req" 'sleep 1.5; echo slept' "list_shells reported the shell's command"
+expect_contains "$shells_req" 'pid ' "list_shells reported the shell's pid"
+expect_not_contains "$shells_req" 'no async shells are running' "a running shell is not reported as empty"
+kill "$M16" 2>/dev/null || true
+wait "$M16" 2>/dev/null || true
+
+# With nothing started, list_shells says no async shells are running.
+JAGENT_MOCK_SEQUENCE='[{"tool": "list_shells"}]' JAGENT_MOCK_LOG_REQUEST=1 "$PYTHON" mock_server.py "$PORT_SHELLS" >"$MOCK_LOG_DIR/shells.log" 2>&1 &
+M16=$!
+wait_for_port "$PORT_SHELLS"
+: >"$MOCK_LOG_DIR/shells.log"
+out=$(JAGENT_MAX_TURNS=3 JAGENT_STREAM=0 JAGENT_API_BASE="$SHELLS_BASE" "$BIN" "list nothing" 2>/dev/null)
+expect_contains "$(request_with "$MOCK_LOG_DIR/shells.log" 'no async shells are running')" 'no async shells are running' "an empty async table is reported as such"
+kill "$M16" 2>/dev/null || true
+
+echo "24/25 streaming ask_user on a terminal returns the answers under the call's own id"
+# Regression: stream_exchange rebuilt each Tool_Call from its argument
+# fragments without copying the streamed call's id. The assistant turn went
+# back with "id": "" and the tool result without a tool_call_id, so the model
+# could not match the user's answers to its question and asked again.
+PORT_ASKSTREAM=8919
+ASKSTREAM_BASE="http://127.0.0.1:$PORT_ASKSTREAM/v1"
+JAGENT_MOCK_ASK=1 JAGENT_MOCK_LOG_REQUEST=1 JAGENT_MOCK_QUESTIONS='{"pages": [{"title": "Setup", "questions": [{"prompt": "Favorite color?", "kind": "text"}]}]}' "$PYTHON" mock_server.py "$PORT_ASKSTREAM" >"$MOCK_LOG_DIR/askstream.log" 2>&1 &
+M17=$!
+wait_for_port "$PORT_ASKSTREAM"
+: >"$MOCK_LOG_DIR/askstream.log"
+
+stream_ask_out="$(
+    JAGENT_API_BASE="$ASKSTREAM_BASE" JAGENT_STREAM=1 JAGENT_MODEL=mock \
+        "$PYTHON" - "$BIN" <<'PTY_DRIVER'
+import os, pty, select, signal, sys, time
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], [sys.argv[1], "ask me something"])
+
+screen = b""
+
+def drain(seconds):
+    global screen
+    end = time.time() + seconds
+    while time.time() < end:
+        readable, _, _ = select.select([fd], [], [], 0.1)
+        if not readable:
+            continue
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            return
+        if not chunk:
+            return
+        screen += chunk
+
+drain(2.0)
+os.write(fd, b"blue")
+drain(0.5)
+os.write(fd, b"\r")            # to the summary
+drain(0.5)
+os.write(fd, b"\r")            # submit
+drain(2.0)
+
+deadline = time.time() + 5
+while time.time() < deadline:
+    done, status = os.waitpid(pid, os.WNOHANG)
+    if done:
+        break
+    drain(0.2)
+else:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+
+os.close(fd)
+sys.stdout.buffer.write(screen)
+PTY_DRIVER
+)"
+
+expect_contains "$stream_ask_out" 'the user answered:' "the streamed ask_user returned the answers"
+expect_contains "$stream_ask_out" 'Favorite color? (text): blue' "the typed answer reached the model"
+case "$stream_ask_out" in *'[ask #1]'*) fail "the model asked again instead of using the streamed answers";; esac
+stream_req="$(request_with "$MOCK_LOG_DIR/askstream.log" 'Favorite color? (text): blue')"
+expect_contains "$stream_req" '"id": "call_1"' "the replayed streamed ask_user call kept its id"
+expect_not_contains "$stream_req" '"id": ""' "the replayed streamed call never had an empty id"
+expect_contains "$stream_req" '"tool_call_id": "call_1"' "the answers tool result pointed back at the call"
+kill "$M17" 2>/dev/null || true
+
+echo "25/25 parallel streamed tool calls reassemble by index"
+PORT_PAR=8920
+PAR_BASE="http://127.0.0.1:$PORT_PAR/v1"
+JAGENT_MOCK_SEQUENCE='[{"commands": ["echo par-one", "echo par-two"]}]' JAGENT_MOCK_LOG_REQUEST=1 "$PYTHON" mock_server.py "$PORT_PAR" >"$MOCK_LOG_DIR/par.log" 2>&1 &
+M18=$!
+wait_for_port "$PORT_PAR"
+: >"$MOCK_LOG_DIR/par.log"
+out=$(JAGENT_MAX_TURNS=3 JAGENT_STREAM=1 JAGENT_API_BASE="$PAR_BASE" "$BIN" "run both in parallel" 2>/dev/null)
+expect_contains "$out" '[bash #0] mock command: echo par-one' "the first parallel call ran"
+expect_contains "$out" '[bash #0] mock command: echo par-two' "the second parallel call ran"
+expect_contains "$out" 'par-one' "the first parallel command produced output"
+expect_contains "$out" 'par-two' "the second parallel command produced output"
+expect_contains "$out" 'sequence done' "both parallel calls completed"
+kill "$M18" 2>/dev/null || true
 
 echo "all checks passed"

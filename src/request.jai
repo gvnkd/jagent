@@ -49,7 +49,10 @@ json_of_message :: (m: Message) -> Json_Value {
             arguments := json_object();
             if it.name == "ask_user" {
                 json_set(*arguments, "questions", json_string(it.questions));
+            } else if it.name == "list_shells" {
+                // No arguments.
             } else {
+                if it.title.count > 0 json_set(*arguments, "title", json_string(it.title));
                 json_set(*arguments, "command", json_string(it.command));
                 if it.cwd.count > 0 json_set(*arguments, "cwd", json_string(it.cwd));
                 if it.sync json_set(*arguments, "sync", json_bool(true));
@@ -130,7 +133,7 @@ tools_json :: () -> Json_Value {
     // runtime knobs, because a description that lies about the directory, the
     // output budget or the timeout is worse than a short one.
     description: String_Builder;
-    append(*description, "Runs one command through /bin/sh -c and returns its exit code, stdout and stderr as one text report. ");
+    append(*description, "Runs one command through /bin/sh -c and returns its exit code, stdout and stderr as one text report. Every call must carry a short \"title\" naming what the command or background shell is for (for example \"build project\" or \"run tests\"); async shells are listed and reported by this title and their pid. ");
     append(*description, tprint("The command starts in the working directory %; relative paths are resolved against it.", cwd));
     append(*description, " Every call is a fresh shell: cd, exported variables and background jobs do not carry over to the next call, so send one command or one pipeline per call and give absolute paths when in doubt. ");
     append(*description, "By default a call is asynchronous: it starts the command in the background and returns at once - the tool result only says it started, there is no timeout, and when the command finishes the harness prints a notification at the start of the next turn; the output is in /tmp/jagent-async-<pid>-<n>.log. ");
@@ -143,6 +146,9 @@ tools_json :: () -> Json_Value {
     json_set(*parameters, "type", json_string("object"));
 
     properties := json_object();
+    json_set(*properties, "title", json_string_property(
+        "Required: a short human-readable name for this command or background shell, e.g. \"run tests\" or \"dev server\". Async shells are listed by this title and their pid."
+    ));
     json_set(*properties, "command", json_string_property(
         "The shell command to run, e.g. \"git status --short\" or \"ls src | wc -l\". One command or one pipeline: it is the only thing the call runs."
     ));
@@ -152,10 +158,12 @@ tools_json :: () -> Json_Value {
     json_set(*properties, "sync", json_bool_property(
         "Optional: true runs the command to the end inside this call and returns its exit code, stdout and stderr as one report. Use it only when the result is needed right now. The default is asynchronous: the command starts in the background and returns at once - the tool result only says it started, there is no timeout, and when it finishes the harness prints a notification at the start of the agent's next turn (that line is the only 'it is done' signal); the output is in /tmp/jagent-async-<pid>-<n>.log."
     ));
-    // Only `command` is required: `cwd` is the optional override, and a schema
-    // that lists it as required makes every call carry a directory.
+    // `command` and `title` are required; `cwd` and `sync` are optional
+    // overrides, and a schema that lists them as required would force every
+    // call to carry them.
     required := json_array();
     json_push(*required, json_string("command"));
+    json_push(*required, json_string("title"));
     json_set(*parameters, "properties", properties);
     json_set(*parameters, "required", required);
 
@@ -163,7 +171,23 @@ tools_json :: () -> Json_Value {
     json_set(*bash, "function", function);
     json_push(*tools, bash);
 
-    // The second tool: ask_user, the questionnaire. Its schema is one JSON
+    // The second tool: list_shells, the running async commands.
+    shells := json_object();
+    json_set(*shells, "type", json_string("function"));
+
+    shells_function := json_object();
+    json_set(*shells_function, "name", json_string("list_shells"));
+    json_set(*shells_function, "description", json_string(
+        "Lists the asynchronous bash commands that are still running, with their titles, pids, elapsed time and log files. Takes no arguments. Use it to check what is running in the background before starting more work or killing a process with bash."
+    ));
+    shells_parameters := json_object();
+    json_set(*shells_parameters, "type", json_string("object"));
+    json_set(*shells_parameters, "properties", json_object());
+    json_set(*shells_function, "parameters", shells_parameters);
+    json_set(*shells, "function", shells_function);
+    json_push(*tools, shells);
+
+    // The third tool: ask_user, the questionnaire. Its schema is one JSON
     // string property ("questions") holding a schema inside a schema - pages
     // of questions - because the tools array has to stay valid for every
     // endpoint, and the document is where the model puts the real structure.

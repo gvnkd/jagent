@@ -106,15 +106,25 @@ handle_sse_line :: (state: *Stream_State, line: string) {
                 array_add(*state.args, fragments);
             }
 
-            if state.calls.count > 0 {
-                last := state.calls.count - 1;
+            // Parallel tool calls arrive interleaved, tagged by `index`.
+            // Follow the index when the endpoint sends one; fall back to the
+            // most recently opened call when it does not.
+            slot := state.calls.count - 1;
+            index_value := json_member(d, "index");
+            if index_value != null && index_value.kind == .NUMBER {
+                index, ok := json_as_float64(index_value);
+                if ok && index >= 0 && cast(s64) index < state.calls.count {
+                    slot = cast(s64) index;
+                }
+            }
 
+            if slot >= 0 {
                 function := json_member(d, "function");
                 name := json_text(json_member(function, "name"));
-                if name.count > 0 state.names[last] = name;
+                if name.count > 0 state.names[slot] = name;
 
                 arguments := json_text(json_member(function, "arguments"));
-                if arguments.count > 0 append(*state.args[last], arguments);
+                if arguments.count > 0 append(*state.args[slot], arguments);
             }
         }
         i += 1;

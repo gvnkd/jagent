@@ -159,11 +159,11 @@ pending_reap :: (builder: *String_Builder, item: Pending_Command) {
     elapsed_ms := ifx item.started_ms > 0 then monotonic_ms() - item.started_ms else 0;
 
     if signal > 0 {
-        append(builder, tprint("[done] async bash % (pid %) was killed by signal % after % ms", item.command, item.pid, signal, elapsed_ms));
+        append(builder, tprint("[done] async bash \"%\" (pid %) % was killed by signal % after % ms", item.title, item.pid, item.command, signal, elapsed_ms));
     } else if exit_code >= 0 {
-        append(builder, tprint("[done] async bash % (pid %) exited with code % after % ms", item.command, item.pid, exit_code, elapsed_ms));
+        append(builder, tprint("[done] async bash \"%\" (pid %) % exited with code % after % ms", item.title, item.pid, item.command, exit_code, elapsed_ms));
     } else {
-        append(builder, tprint("[done] async bash % (pid %) finished after % ms", item.command, item.pid, elapsed_ms));
+        append(builder, tprint("[done] async bash \"%\" (pid %) % finished after % ms", item.title, item.pid, item.command, elapsed_ms));
     }
 
     // The output, in the same shape the synchronous tool's report gives it.
@@ -172,9 +172,28 @@ pending_reap :: (builder: *String_Builder, item: Pending_Command) {
     append(builder, tprint("; output (first % bytes):\n%", MAX_OUTPUT, shown));
 
     free(text);
+    free(item.title);
     free(item.command);
     free(item.log_path);
     file_delete(item.log_path);
+}
+
+// The list_shells tool: the async commands that have not finished yet, with
+// the title the model gave each one and the pid it can check or kill with bash.
+run_list_shells :: () -> string {
+    if pending_commands.count == 0 {
+        return copy_string("no async shells are running\n");
+    }
+
+    builder: String_Builder;
+    append(*builder, tprint("running async shells (%):\n", pending_commands.count));
+    for pending_commands {
+        finished := "";
+        if pending_finished(it) finished = " (finished; notification pending)";
+        elapsed_ms := ifx it.started_ms > 0 then monotonic_ms() - it.started_ms else 0;
+        append(*builder, tprint("- pid %: \"%\"% - running for % ms; command: %; log: %\n", it.pid, it.title, finished, elapsed_ms, it.command, it.log_path));
+    }
+    return builder_to_string(*builder);
 }
 
 // `text` without its first line that begins with `marker` - always a freshly

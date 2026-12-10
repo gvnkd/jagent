@@ -83,6 +83,7 @@ agent_turns :: (task: string, base: string, key: string, model: string, streamin
             if repeats >= max_repeats {
                 what_text := it.command;
                 if it.name == "ask_user" what_text = "(ask_user questionnaire)";
+                if it.name == "list_shells" what_text = "(list_shells)";
                 // Not freed: tprint hands back temporary memory, which the temp
                 // allocator collects on its own. Refuse this one call and keep
                 // the session going - the model reads the refusal as the tool
@@ -99,11 +100,16 @@ agent_turns :: (task: string, base: string, key: string, model: string, streamin
                 continue;
             }
 
-            // The transcript line names the tool that ran: [bash #N] for a
-            // command, [ask #N] for a questionnaire (whose questions are the
-            // model's document, too long to print - the count stands in).
+            // The transcript line names the tool that ran: [bash #N] <title>: <command>
+            // for a command, [shells #N] for the async-shell list, [ask #N] for
+            // a questionnaire (whose questions are the model's document, too
+            // long to print - the count stands in).
             if it.name == "ask_user" {
                 print("[ask #%] questionnaire\n", turn);
+            } else if it.name == "list_shells" {
+                print("[shells #%] list running async shells\n", turn);
+            } else if it.title.count > 0 {
+                print("[bash #%] %: %\n", turn, it.title, highlight_bash(it.command, color));
             } else {
                 print("[bash #%] %\n", turn, highlight_bash(it.command, color));
             }

@@ -27,6 +27,7 @@ last_command_output: string;
 // the command alone. An ask_user call keys on its questions document instead.
 command_key :: (call: Tool_Call) -> string {
     if call.name == "ask_user" return tprint("(ask_user) %", call.questions);
+    if call.name == "list_shells" return "(list_shells)";
     if call.cwd.count == 0 return call.command;
     return tprint("(cd %) %", call.cwd, call.command);
 }
